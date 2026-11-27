@@ -32,6 +32,7 @@ La collecte quotidienne tourne tant que l'application est ouverte. Si le PC éta
 4. **Mon profil** :
    - importe ton CV et ta lettre en .docx ou en .pdf. Un PDF est converti en Word avec une mise en page approchée : télécharge le « modèle .docx » pour vérifier. Les versions adaptées sont toujours produites en .docx ;
    - clique sur « Pré-remplir depuis le CV », puis complète tes expériences, formations et informations complémentaires. Plus c'est détaillé, meilleures sont les adaptations.
+   - Les documents en PDF ont tendance à être mal lus, il est préférable des les uploader en .docx
 
 ## Sources
 
