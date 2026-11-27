@@ -1,0 +1,69 @@
+# JobSwipe
+
+Assistant de recherche d'emploi :
+1. chaque jour, il collecte les offres correspondant à tes mots-clés ;
+2. tu les tries une par une, comme sur Tinder ;
+3. pour chaque offre retenue, Claude adapte ton CV et ta lettre de motivation (.docx).
+
+## Lancer
+
+Depuis WSL :
+
+```bash
+~/work_search/start.sh
+```
+
+Le navigateur s'ouvre sur http://localhost:8000. Sous Windows, tu peux aussi double-cliquer sur `Lancer JobSwipe.bat` : copie-le sur le bureau si tu veux.
+La collecte quotidienne tourne tant que l'application est ouverte. Si le PC était éteint à l'heure prévue, la collecte est rattrapée au démarrage suivant.
+
+## Première configuration
+
+1. **Claude Code CLI** (utilise ton abonnement Claude, sans clé API). Installation, une seule fois :
+   ```bash
+   npm install -g @anthropic-ai/claude-code
+   ```
+   Lance ensuite `claude` une fois pour te connecter, puis vérifie avec **Réglages → Tester la connexion à Claude**.
+2. **Réglages** : renseigne les mots-clés, les mots exclus, la ville et le rayon, les contrats et l'heure de collecte.
+3. **Identifiants API**, gratuits :
+   - France Travail : crée une application sur https://francetravail.io et abonne-la à « Offres d'emploi v2 » ;
+   - Adzuna : https://developer.adzuna.com/signup.
+
+   HelloWork ne demande aucun identifiant.
+4. **Mon profil** :
+   - importe ton CV et ta lettre en .docx ou en .pdf. Un PDF est converti en Word avec une mise en page approchée : télécharge le « modèle .docx » pour vérifier. Les versions adaptées sont toujours produites en .docx ;
+   - clique sur « Pré-remplir depuis le CV », puis complète tes expériences, formations et informations complémentaires. Plus c'est détaillé, meilleures sont les adaptations.
+
+## Sources
+
+| Source | Méthode | Identifiants |
+|---|---|---|
+| HelloWork | pages de résultats publiques | aucun |
+| Free-Work (IT, CDI et freelance) | API publique | aucun |
+| Choisir le service public (fonction publique) | pages de recherche publiques, filtrées par département | aucun |
+| France Travail | API officielle (inclut de nombreuses offres partenaires) | gratuits, sur francetravail.io |
+| Adzuna | API officielle (agrège de nombreux sites) | gratuits, sur developer.adzuna.com |
+| Alertes e-mail | lecture IMAP **en lecture seule** d'une boîte dédiée ; Claude extrait les offres de chaque alerte | mot de passe d'application Gmail |
+
+Les alertes e-mail couvrent les sites qui ne se lisent pas automatiquement : LinkedIn, Indeed, APEC, Welcome to the Jungle, Cadremploi, Meteojob, Jobijoba…
+Crée des alertes sur ces sites avec l'adresse Gmail dédiée, ou redirige-y tes alertes depuis ta boîte habituelle.
+
+Sites écartés :
+- Cadremploi, Monster, Indeed, Jooble, JobTeaser, OptionCarrière et APEC bloquent les robots ;
+- Meteojob et Jobijoba interdisent la lecture automatique de leurs recherches dans leur robots.txt ;
+- Talent.com charge ses offres uniquement en JavaScript ;
+- Welcome to the Jungle n'a pas d'accès public.
+
+Pour ajouter une source, crée une classe `JobSource` dans `app/sources/` et ajoute-la à `SOURCES`.
+
+## Fichiers produits
+
+`data/outputs/<date>_<entreprise>_<poste>/` contient `CV.docx`, `Lettre.docx` et `notes.txt`, plus les PDF si LibreOffice est installé (`sudo apt install libreoffice-writer`).
+Tes fichiers d'origine (`data/profile/`) ne sont jamais modifiés.
+
+## Développement
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Toutes les données sont dans `data/` (SQLite, documents). Les identifiants API y sont stockés en clair, en local uniquement.

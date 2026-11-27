@@ -1,0 +1,14 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Données personnelles : ne jamais publier (même hors de data/)
+.env
+*.db
+*.db-*
+*.docx
+*.pdf
+outputs/
+profile/

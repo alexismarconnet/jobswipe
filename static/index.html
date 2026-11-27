@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JobSwipe</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💼</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">💼 JobSwipe</div>
+    <nav class="tabs" role="tablist">
+      <button data-tab="swipe" class="active">Découvrir <span class="pill" id="count-new">0</span></button>
+      <button data-tab="liked">Retenues <span class="pill" id="count-liked">0</span></button>
+      <button data-tab="profile">Mon profil</button>
+      <button data-tab="settings">Réglages</button>
+      <button data-tab="runs">Journal</button>
+    </nav>
+    <div class="collect">
+      <span id="collect-info" class="muted"></span>
+      <button id="btn-collect" class="btn">Collecter maintenant</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- DÉCOUVRIR -->
+    <section id="tab-swipe" class="tab active">
+      <div class="deck-wrap">
+        <div id="deck" class="deck"></div>
+        <div id="deck-empty" class="empty hidden">
+          <div class="big">🎉</div>
+          <p>Aucune nouvelle offre à trier.</p>
+          <p class="muted">La collecte tourne chaque jour automatiquement. Tu peux aussi la lancer maintenant.</p>
+        </div>
+        <div class="controls">
+          <button id="btn-no" class="round no" title="Pas intéressé (←)">✕</button>
+          <button id="btn-undo" class="round undo" title="Annuler le dernier choix (Ctrl+Z)">↶</button>
+          <button id="btn-yes" class="round yes" title="Intéressé (→)">♥</button>
+        </div>
+        <p class="hint muted">Glisse la carte, ou utilise ← / → au clavier. Ctrl+Z pour annuler.</p>
+      </div>
+    </section>
+
+    <!-- RETENUES -->
+    <section id="tab-liked" class="tab">
+      <h2>Offres retenues</h2>
+      <p class="muted">Pour chaque offre retenue, Claude prépare un CV et une lettre adaptés à partir de ton profil.</p>
+      <div id="liked-list" class="list"></div>
+    </section>
+
+    <!-- PROFIL -->
+    <section id="tab-profile" class="tab">
+      <h2>Mon profil</h2>
+      <p class="muted">Ce profil détaillé est la « source de vérité » : Claude peut y puiser des éléments absents de ton CV, mais n'invente rien.</p>
+
+      <div class="panel">
+        <h3>Documents existants</h3>
+        <div class="docs">
+          <div class="doc" data-kind="cv">
+            <h4>CV (.docx ou .pdf)</h4>
+            <div class="doc-status muted">Aucun fichier</div>
+            <div class="doc-warning err hidden"></div>
+            <label class="btn">Importer<input type="file" accept=".docx,.pdf" hidden></label>
+            <div class="doc-pdf-note small hidden">Converti depuis le PDF. Vérifie le modèle Word obtenu :
+              <a class="doc-model" href="#">télécharger le modèle .docx</a></div>
+            <button class="btn ghost doc-delete hidden">Retirer</button>
+            <details class="doc-preview hidden"><summary>Aperçu du texte extrait</summary><ol></ol></details>
+          </div>
+          <div class="doc" data-kind="letter">
+            <h4>Lettre de motivation (.docx ou .pdf)</h4>
+            <div class="doc-status muted">Aucun fichier</div>
+            <div class="doc-warning err hidden"></div>
+            <label class="btn">Importer<input type="file" accept=".docx,.pdf" hidden></label>
+            <div class="doc-pdf-note small hidden">Converti depuis le PDF. Vérifie le modèle Word obtenu :
+              <a class="doc-model" href="#">télécharger le modèle .docx</a></div>
+            <button class="btn ghost doc-delete hidden">Retirer</button>
+            <details class="doc-preview hidden"><summary>Aperçu du texte extrait</summary><ol></ol></details>
+          </div>
+        </div>
+        <p class="muted small">Ces fichiers servent de modèles de mise en page et ne sont jamais modifiés : les versions adaptées sont toujours des copies en .docx.
+          Un PDF est d'abord converti en Word (mise en page approchée). Si tu as l'original en .docx, il donnera un meilleur résultat.</p>
+        <button id="btn-swap" class="btn ghost">⇄ Inverser CV et lettre</button>
+        <button id="btn-prefill" class="btn">✨ Pré-remplir mon parcours depuis le CV</button>
+        <span id="prefill-msg" class="muted"></span>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Parcours professionnel</h3><button class="btn" id="add-exp">+ Ajouter une expérience</button></div>
+        <div id="exp-list" class="items"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Parcours académique</h3><button class="btn" id="add-edu">+ Ajouter une formation</button></div>
+        <div id="edu-list" class="items"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Informations complémentaires</h3>
+        <p class="muted small">Langues, compétences transverses, centres d'intérêt utiles, ce qu'il faut mettre en avant ou éviter, prétentions salariales, mobilité, projet professionnel…</p>
+        <textarea id="profile-extra" rows="10"></textarea>
+        <div class="save-line"><button class="btn primary" id="save-extra">Enregistrer</button><span class="saved muted"></span></div>
+      </div>
+    </section>
+
+    <!-- RÉGLAGES -->
+    <section id="tab-settings" class="tab">
+      <h2>Réglages</h2>
+      <form id="settings-form">
+        <div class="panel">
+          <h3>Recherche</h3>
+          <div class="grid2">
+            <label>Mots-clés <span class="muted small">(un par ligne ; une offre doit en contenir au moins un)</span>
+              <textarea name="keywords" rows="5" placeholder="développeur python&#10;data engineer"></textarea></label>
+            <label>Mots exclus <span class="muted small">(un par ligne ; cherchés dans l'intitulé et le contrat)</span>
+              <textarea name="excluded" rows="5"></textarea></label>
+            <label>Ville ou n° de département <span class="muted small">(vide = toute la France)</span>
+              <input name="city" placeholder="Lyon, ou 69"></label>
+            <label>Rayon (km)<input name="radius_km" type="number" min="0" max="200"></label>
+            <label>Ancienneté max des offres (jours)<input name="max_age_days" type="number" min="1" max="31"></label>
+            <label>Heure de la collecte quotidienne<input name="collect_hour" type="number" min="0" max="23"></label>
+          </div>
+          <div class="field"><span>Types de contrat <span class="muted small">(aucun coché = tous)</span></span><div id="contracts" class="checks"></div></div>
+          <div class="field"><span>Sources actives</span><div id="sources" class="checks"></div></div>
+        </div>
+
+        <div class="panel">
+          <h3>France Travail <a class="small" href="https://francetravail.io/data/api/offres-emploi" target="_blank" rel="noopener">obtenir des identifiants ↗</a></h3>
+          <p class="muted small">Crée une application sur francetravail.io et abonne-la à l'API « Offres d'emploi v2 ».</p>
+          <div class="grid2">
+            <label>Identifiant client<input name="france_travail_client_id" autocomplete="off"></label>
+            <label>Clé secrète<input name="france_travail_client_secret" type="password" autocomplete="off"></label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Adzuna <a class="small" href="https://developer.adzuna.com/signup" target="_blank" rel="noopener">obtenir des identifiants ↗</a></h3>
+          <div class="grid2">
+            <label>App ID<input name="adzuna_app_id" autocomplete="off"></label>
+            <label>App Key<input name="adzuna_app_key" type="password" autocomplete="off"></label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Alertes e-mail</h3>
+          <p class="muted small">Pour les sites qui ne se lisent pas automatiquement (LinkedIn, Indeed, APEC, Welcome to the Jungle, Cadremploi…) :
+            crée des alertes sur ces sites avec une adresse Gmail dédiée, ou redirige-y tes alertes. À chaque collecte, JobSwipe lit les nouveaux
+            e-mails <b>sans rien modifier</b> dans la boîte, et Claude en extrait les offres.</p>
+          <details class="small"><summary>Comment obtenir un mot de passe d'application Gmail</summary>
+            <ol>
+              <li>Connecte-toi au compte Gmail dédié et active la <b>validation en deux étapes</b> (Compte Google → Sécurité).</li>
+              <li>Va sur <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>, crée un mot de passe nommé « JobSwipe ».</li>
+              <li>Colle les 16 caractères obtenus ci-dessous. Ton mot de passe habituel ne fonctionnera pas, et n'est pas nécessaire.</li>
+            </ol>
+          </details>
+          <div class="grid2">
+            <label>Adresse e-mail<input name="imap_user" autocomplete="off" placeholder="mes.alertes.emploi@gmail.com"></label>
+            <label>Mot de passe d'application<input name="imap_password" type="password" autocomplete="new-password"></label>
+            <label>Serveur IMAP<input name="imap_host"></label>
+            <label>Dossier ou libellé<input name="imap_folder" placeholder="INBOX"></label>
+            <label>Lire les e-mails des derniers (jours)<input name="email_days" type="number" min="1" max="60"></label>
+          </div>
+          <button type="button" class="btn" id="btn-mail-test">Tester la connexion à la boîte</button>
+          <span id="mail-test-msg" class="muted"></span>
+        </div>
+
+        <div class="panel">
+          <h3>Claude</h3>
+          <p class="muted small">JobSwipe utilise la CLI Claude Code avec ton abonnement Claude. Installation : <code>npm install -g @anthropic-ai/claude-code</code> puis lance <code>claude</code> une fois pour te connecter.</p>
+          <div class="grid2">
+            <label>Commande<input name="claude_command"></label>
+            <label>Modèle <span class="muted small">(vide = défaut)</span><input name="claude_model" placeholder="ex. opus, sonnet"></label>
+          </div>
+          <button type="button" class="btn" id="btn-claude-test">Tester la connexion à Claude</button>
+          <span id="claude-test-msg" class="muted"></span>
+        </div>
+
+        <div class="save-line sticky"><button class="btn primary" type="submit">Enregistrer les réglages</button><span class="saved muted"></span></div>
+      </form>
+    </section>
+
+    <!-- JOURNAL -->
+    <section id="tab-runs" class="tab">
+      <h2>Journal des collectes</h2>
+      <p class="muted" id="next-run"></p>
+      <div id="runs-list" class="list"></div>
+    </section>
+  </main>
+
+  <div id="detail" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="modal-box">
+      <header class="modal-head">
+        <div>
+          <div class="muted small" id="detail-source"></div>
+          <h2 id="detail-title"></h2>
+          <div class="company" id="detail-company"></div>
+          <div class="tags" id="detail-tags"></div>
+        </div>
+        <button class="btn ghost" id="detail-close" title="Fermer (Échap)">✕</button>
+      </header>
+      <div class="modal-actions" id="detail-actions"></div>
+      <nav class="subtabs" id="detail-tabs">
+        <button data-pane="cv" class="active">CV adapté</button>
+        <button data-pane="letter">Lettre adaptée</button>
+        <button data-pane="notes">Notes de Claude</button>
+        <button data-pane="offer">L'offre</button>
+      </nav>
+      <div class="modal-body" id="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

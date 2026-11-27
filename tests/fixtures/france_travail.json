@@ -1,0 +1,8 @@
+{"resultats": [
+  {"id": "123ABCD", "intitule": "Développeur Python H/F", "description": "Nous recherchons un développeur Python.\nTélétravail partiel.",
+   "dateCreation": "2026-11-25T10:00:00.000Z", "lieuTravail": {"libelle": "69 - LYON 03"}, "entreprise": {"nom": "ACME"},
+   "typeContrat": "CDI", "typeContratLibelle": "Contrat à durée indéterminée", "salaire": {"libelle": "Annuel de 45000 Euros"},
+   "origineOffre": {"origine": "1"}},
+  {"id": "456EFGH", "intitule": "Data engineer", "description": "Spark, SQL", "dateCreation": "2026-11-20T08:00:00.000Z",
+   "lieuTravail": {"libelle": "69 - VILLEURBANNE"}, "typeContrat": "MIS", "origineOffre": {"urlOrigine": "https://exemple.fr/offre/456"}}
+]}

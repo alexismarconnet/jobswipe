@@ -1,0 +1,58 @@
+import io
+
+from docx import Document
+from fastapi.testclient import TestClient
+
+from app import db, tailor
+
+
+def client(monkeypatch):
+    from app import main, scheduler
+    monkeypatch.setattr(scheduler, "start", lambda: None)
+    monkeypatch.setattr(tailor, "start_worker", lambda: None)
+    return TestClient(main.app)
+
+
+def add_offer(fp="a", title="Dev Python"):
+    with db.get_conn() as conn:
+        return conn.execute("INSERT INTO offers(fingerprint, source, source_id, title, collected_at) VALUES(?, 's', ?, ?, ?)",
+                            (fp, fp, title, db.now())).lastrowid
+
+
+def test_swipe_and_undo(monkeypatch):
+    queued = []
+    monkeypatch.setattr(tailor, "_queue", type("Q", (), {"put": lambda self, x: queued.append(x)})())
+    with client(monkeypatch) as c:
+        a, b = add_offer("a"), add_offer("b")
+        assert c.get("/api/offers/next").json()["remaining"] == 2
+        assert c.post(f"/api/offers/{a}/swipe", json={"direction": "right"}).status_code == 200
+        assert c.post(f"/api/offers/{b}/swipe", json={"direction": "left"}).status_code == 200
+        assert queued == [a]
+        liked = c.get("/api/applications").json()
+        assert [x["id"] for x in liked] == [a] and liked[0]["status"] == "pending"
+        assert c.post("/api/offers/undo").json()["offer_id"] == b
+        assert c.get("/api/offers/next").json()["remaining"] == 1
+        c.post("/api/offers/undo")                                   # annule le like : candidature supprimée
+        assert c.get("/api/applications").json() == []
+        assert c.post(f"/api/offers/{a}/swipe", json={"direction": "up"}).status_code == 400
+
+
+def test_settings_profile_and_documents(monkeypatch):
+    with client(monkeypatch) as c:
+        s = c.put("/api/settings", json={"keywords": ["python"], "unknown": 1}).json()
+        assert s["keywords"] == ["python"] and "unknown" not in s
+        e = c.post("/api/profile/experiences", json={"title": "Dev"}).json()
+        c.post("/api/profile/experiences", json={"title": "Lead"})
+        c.put(f"/api/profile/experiences/{e['id']}", json={"company": "ACME"})
+        items = c.get("/api/profile/experiences").json()
+        assert [i["title"] for i in items] == ["Dev", "Lead"] and items[0]["company"] == "ACME"
+        c.post("/api/profile/experiences/reorder", json=[items[1]["id"], items[0]["id"]])
+        assert [i["title"] for i in c.get("/api/profile/experiences").json()] == ["Lead", "Dev"]
+
+        buf = io.BytesIO()
+        d = Document(); d.add_paragraph("Bonjour"); d.save(buf)
+        r = c.post("/api/documents/letter", files={"file": ("lettre.docx", buf.getvalue())})
+        assert r.status_code == 200 and r.json()["paragraphs"][0]["text"] == "Bonjour"
+        assert c.post("/api/documents/cv", files={"file": ("cv.pdf", b"x")}).status_code == 400
+        assert c.post("/api/documents/cv", files={"file": ("cv.docx", b"pas un docx")}).status_code == 400
+        assert c.get("/").status_code == 200
