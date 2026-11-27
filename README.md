@@ -3,7 +3,7 @@
 Assistant de recherche d'emploi :
 1. chaque jour, il collecte les offres correspondant à tes mots-clés ;
 2. tu les tries une par une, comme sur Tinder ;
-3. pour chaque offre retenue, Claude adapte ton CV et ta lettre de motivation (.docx).
+3. pour chaque offre retenue, Claude adapte ton CV et ta lettre de motivation (.docx). Attention, cette étape ne sert qu'à donner une direction. En aucun cas il n'est suggéré d'envoyer la candidature telle quelle. 
 
 ## Lancer
 
