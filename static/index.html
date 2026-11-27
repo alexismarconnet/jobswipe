@@ -171,6 +171,14 @@
             <label>Commande<input name="claude_command"></label>
             <label>Modèle <span class="muted small">(vide = défaut)</span><input name="claude_model" placeholder="ex. opus, sonnet"></label>
           </div>
+          <label>Adaptation de la lettre de motivation
+            <select name="letter_mode">
+              <option value="minimal">Minimum : objet, date, destinataire, nom de l'entreprise et du poste</option>
+              <option value="targeted">Retouches ciblées : ta lettre + 1 à 2 phrases liées à l'offre (conseillé)</option>
+              <option value="free">Réécriture libre : Claude rédige une nouvelle lettre dans ton ton</option>
+            </select>
+          </label>
+          <p class="muted small">S'applique aux prochaines générations et aux « Régénérer ». Les lettres déjà produites ne changent pas.</p>
           <button type="button" class="btn" id="btn-claude-test">Tester la connexion à Claude</button>
           <span id="claude-test-msg" class="muted"></span>
         </div>

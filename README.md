@@ -34,6 +34,13 @@ La collecte quotidienne tourne tant que l'application est ouverte. Si le PC éta
    - clique sur « Pré-remplir depuis le CV », puis complète tes expériences, formations et informations complémentaires. Plus c'est détaillé, meilleures sont les adaptations.
    - Les documents en PDF ont tendance à être mal lus, il est préférable des les uploader en .docx
 
+Dans **Réglages → Claude**, « Adaptation de la lettre » règle jusqu'où ta lettre est modifiée :
+- **minimum** : objet, date, destinataire et noms seulement ;
+- **retouches ciblées** (par défaut) : ta lettre plus 1 à 2 phrases liées à l'offre ;
+- **réécriture libre**.
+
+Une lettre plus modifiée que le niveau choisi est signalée dans les notes.
+
 ## Sources
 
 | Source | Méthode | Identifiants |

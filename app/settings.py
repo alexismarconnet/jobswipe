@@ -29,6 +29,7 @@ DEFAULTS: dict = {
     # Claude
     "claude_command": "claude",
     "claude_model": "",
+    "letter_mode": "targeted",   # minimal | targeted | free
     # Profil (texte libre)
     "profile_extra": "",
     "cv_filename": "",

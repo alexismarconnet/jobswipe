@@ -1,4 +1,5 @@
 """Adaptation du CV et de la lettre pour une offre retenue (file d'attente en arrière-plan)."""
+import difflib
 import json
 import logging
 import queue
@@ -48,9 +49,10 @@ Description :
 - CV : garde la même structure. Modifie surtout le titre/accroche, le résumé, les compétences et la
   formulation des missions pour coller au vocabulaire de l'offre. Garde une longueur proche de
   l'original pour chaque paragraphe (la mise en page doit tenir sur la même surface).
-- Lettre : réécris-la entièrement pour cette entreprise et ce poste (accroche, adéquation
-  profil/poste, motivation pour l'entreprise, conclusion). Mets la date du jour ({today}) et le
-  destinataire/l'entreprise si la lettre en contient. Ton professionnel, naturel, sans formules creuses.
+{letter_rules}
+- La date du jour est le {today}.
+- Certains paragraphes numérotés de la lettre ou du CV peuvent être les lignes d'un même paragraphe
+  (document issu d'un PDF) : garde ce découpage ligne par ligne, ne fusionne pas les lignes.
 - Ne modifie pas les coordonnées du candidat.
 
 # Format de réponse
@@ -66,6 +68,28 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 """
 
 
+LETTER_RULES = {
+    "minimal": """- Lettre — NIVEAU MINIMUM : la lettre fournie est écrite par le candidat et doit rester telle quelle.
+  Modifie UNIQUEMENT : l'objet, la date, le destinataire (s'il y en a un), et le nom de l'entreprise ou
+  l'intitulé du poste là où la lettre les cite. Toutes les autres phrases restent mot pour mot identiques.
+  N'ajoute aucun paragraphe (pas d'"insert_after").""",
+    "targeted": """- Lettre — RETOUCHES CIBLÉES : la lettre fournie est écrite par le candidat, c'est la base. Conserve
+  à l'identique chaque phrase non concernée par les points suivants. Tu peux :
+  1. mettre à jour l'objet, la date et le destinataire ;
+  2. adapter les phrases qui visaient l'entreprise ou le poste de la candidature d'origine
+     (nom d'entreprise, intitulé, domaine) pour qu'elles visent cette offre ;
+  3. ajuster AU PLUS 1 à 2 phrases pour relier le parcours aux attentes principales de l'offre.
+  Garde les formulations, le ton, la structure et une longueur proche de l'original. Au plus un
+  paragraphe ajouté (par exemple le destinataire).""",
+    "free": """- Lettre — RÉÉCRITURE LIBRE : réécris-la pour cette entreprise et ce poste (accroche, adéquation
+  profil/poste, motivation pour l'entreprise, conclusion), en gardant le ton du candidat. Mets à jour la
+  date et le destinataire/l'entreprise. Ton professionnel, naturel, sans formules creuses.""",
+}
+# Part minimale du texte de la lettre d'origine qui doit être conservée, par niveau.
+LETTER_MIN_KEPT = {"minimal": 0.85, "targeted": 0.60}
+MAX_LETTER_INSERTS = {"minimal": 0, "targeted": 1}
+
+
 def today_fr() -> str:
     d = date.today()
     return f"{d.day} {MOIS[d.month - 1]} {d.year}"
@@ -75,8 +99,9 @@ def _numbered(paragraphs: list[dict]) -> str:
     return "\n".join(f"[{p['index']}] {p['text']}" for p in paragraphs) or "(aucun document)"
 
 
-def build_prompt(offer: dict, cv_pars: list[dict], letter_pars: list[dict]) -> str:
+def build_prompt(offer: dict, cv_pars: list[dict], letter_pars: list[dict], letter_mode: str = "targeted") -> str:
     return PROMPT.format(
+        letter_rules=LETTER_RULES.get(letter_mode, LETTER_RULES["targeted"]),
         title=offer["title"], company=offer["company"] or "(non précisée)", location=offer["location"],
         contract=offer["contract"], salary=offer["salary"] or "(non précisé)",
         description=(offer["description"] or "(pas de description)")[:12000],
@@ -84,7 +109,7 @@ def build_prompt(offer: dict, cv_pars: list[dict], letter_pars: list[dict]) -> s
     )
 
 
-def validate(data, cv_pars: list[dict], letter_pars: list[dict]) -> dict:
+def validate(data, cv_pars: list[dict], letter_pars: list[dict], letter_mode: str = "free") -> dict:
     if not isinstance(data, dict):
         raise ValueError("La réponse n'est pas un objet JSON")
     out = {"notes": data.get("notes") if isinstance(data.get("notes"), str) else ""}
@@ -103,7 +128,32 @@ def validate(data, cv_pars: list[dict], letter_pars: list[dict]) -> dict:
                 clean["insert_after"] = [str(x) for x in e["insert_after"] if str(x).strip()]
             edits.append(clean)
         out[key] = edits
+    limit = MAX_LETTER_INSERTS.get(letter_mode)
+    if limit is not None:  # nombre de paragraphes ajoutés à la lettre plafonné selon le niveau
+        for e in out["letter"]:
+            extra = e.get("insert_after", [])
+            e["insert_after"] = extra[:limit]
+            limit -= len(e["insert_after"])
+            if not e["insert_after"]:
+                e.pop("insert_after")
     return out
+
+
+def letter_kept_ratio(letter_pars: list[dict], edits: list[dict]) -> float:
+    """Part du texte de la lettre d'origine conservée après application des modifications (0 à 1)."""
+    texts = {p["index"]: p["text"] for p in letter_pars}
+    extra: dict[int, list[str]] = {}
+    for e in edits:
+        if "text" in e:
+            texts[e["index"]] = e["text"]
+        extra[e["index"]] = e.get("insert_after", [])
+    after = []
+    for p in letter_pars:
+        if texts[p["index"]].strip():
+            after.append(texts[p["index"]])
+        after += extra.get(p["index"], [])
+    before = " ".join(p["text"] for p in letter_pars)
+    return difflib.SequenceMatcher(None, before, " ".join(after), autojunk=False).ratio() if before else 1.0
 
 
 def slug(text: str, n: int = 30) -> str:
@@ -150,17 +200,26 @@ def process(offer_id: int) -> None:
         cv_pars = docx_tools.read_paragraphs(cv_src) if cv_src.exists() else []
         letter_pars = docx_tools.read_paragraphs(letter_src) if letter_src.exists() else []
 
-        prompt = build_prompt(offer, cv_pars, letter_pars)
         settings = get_settings()
-        result, last_err = None, None
-        for _ in range(2):  # une nouvelle tentative si le JSON est invalide
-            try:
-                result = validate(claude_cli.parse_json(claude_cli.run(prompt, settings)), cv_pars, letter_pars)
-                break
-            except (ValueError, json.JSONDecodeError) as e:
-                last_err = e
-        if result is None:
-            raise ValueError(f"Réponse de Claude inexploitable : {last_err}")
+        mode = settings.get("letter_mode") or "targeted"
+        prompt = build_prompt(offer, cv_pars, letter_pars, mode)
+        result = _ask(prompt, settings, cv_pars, letter_pars, mode)
+
+        # Garde-fou : la lettre ne doit pas être plus modifiée que le niveau choisi
+        min_kept = LETTER_MIN_KEPT.get(mode)
+        if min_kept and letter_pars:
+            kept = letter_kept_ratio(letter_pars, result["letter"])
+            if kept < min_kept:
+                reminder = (f"\n\n# RAPPEL IMPORTANT\nTa réponse précédente ne conservait que {kept:.0%} du texte de la "
+                            f"lettre d'origine. Le niveau demandé impose d'en conserver au moins {min_kept:.0%} : "
+                            "repars de la lettre fournie et limite-toi strictement aux modifications autorisées.")
+                retry = _ask(prompt + reminder, settings, cv_pars, letter_pars, mode)
+                retry_kept = letter_kept_ratio(letter_pars, retry["letter"])
+                if retry_kept >= kept:
+                    result, kept = retry, retry_kept
+                if kept < min_kept:
+                    result["notes"] = (f"⚠ Lettre plus modifiée que le niveau demandé ({kept:.0%} du texte d'origine "
+                                       f"conservé). Relis-la ou régénère-la.\n" + result["notes"])
         if not _still_wanted(offer_id):  # swipe annulé pendant la génération
             return
 
@@ -182,6 +241,16 @@ def process(offer_id: int) -> None:
     except Exception as e:
         log.exception("Adaptation de l'offre %s", offer_id)
         _set(offer_id, status="error", error=str(e)[:1000])
+
+
+def _ask(prompt: str, settings: dict, cv_pars: list[dict], letter_pars: list[dict], mode: str) -> dict:
+    last_err = None
+    for _ in range(2):  # une nouvelle tentative si le JSON est invalide
+        try:
+            return validate(claude_cli.parse_json(claude_cli.run(prompt, settings)), cv_pars, letter_pars, mode)
+        except (ValueError, json.JSONDecodeError) as e:
+            last_err = e
+    raise ValueError(f"Réponse de Claude inexploitable : {last_err}")
 
 
 def enqueue(offer_id: int) -> None:
