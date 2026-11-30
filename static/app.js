@@ -83,7 +83,16 @@ async function refreshStatus() {
   try {
     const s = await api("/api/status");
     $("#count-new").textContent = s.offers.new || 0;
-    $("#count-liked").textContent = s.offers.liked || 0;
+    $("#count-liked").textContent = s.to_apply || 0;
+    $("#count-tracked").textContent = s.tracked || 0;
+    $("#count-followups").textContent = s.followups_due ? `🔔 ${s.followups_due}` : "";
+    $("#count-followups").classList.toggle("hidden", !s.followups_due);
+    const nxt = s.agenda && s.agenda.next;
+    $("#next-interview").classList.toggle("hidden", !nxt);
+    if (nxt) $("#next-interview").textContent = `📅 ${nxt.offer_company || nxt.title || "Entretien"} · ${fmtDate(nxt.start)} ${fmtTime(nxt.start)}`;
+    const paused = $("#generation-paused");
+    paused.classList.toggle("hidden", !s.generation_paused_until);
+    if (s.generation_paused_until) paused.textContent = `⏸ Claude est temporairement indisponible (limite d'usage). La rédaction reprendra automatiquement vers ${new Date(s.generation_paused_until * 1000).toLocaleTimeString("fr-FR", { timeStyle: "short" })}.`;
     const btn = $("#btn-collect");
     btn.disabled = s.collecting;
     btn.textContent = s.collecting ? "Collecte en cours…" : "Collecter maintenant";
@@ -237,51 +246,160 @@ loaders.swipe = loadDeck;
 // ---------- Retenues ----------
 const STATUS_LABELS = { pending: "En attente", running: "Claude rédige…", ready: "Prêt", error: "Erreur", none: "Non généré" };
 const FILE_LABELS = { cv: "CV .docx", letter: "Lettre .docx", cv_pdf: "CV .pdf", letter_pdf: "Lettre .pdf" };
+const STAGE_LABELS = {
+  to_apply: "À envoyer", sent: "Envoyée", followed_up: "Relancée", interview: "Entretien", offer: "Offre reçue",
+  accepted: "Acceptée", rejected: "Refusée", withdrawn: "Abandonnée", no_response: "Sans réponse",
+};
+const CHANNEL_LABELS = { site: "Site de l'offre", email: "E-mail", linkedin: "LinkedIn", other: "Autre" };
+const KIND_LABELS = { phone: "Téléphone", visio: "Visio", onsite: "Sur site", test: "Test technique" };
+const OUTCOME_LABELS = { "": "À compléter", waiting: "En attente", positive: "Positif", negative: "Négatif" };
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const fmtTime = iso => iso ? iso.slice(11, 16).replace(":", " h ") : "";
 let likedTimer;
+const likedState = { items: [], selected: new Set(), trash: false };
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast("Texte copié"); }
+  catch (_) { toast("Copie impossible dans ce navigateur"); }
+}
 
 async function loadLiked() {
-  const items = await api("/api/applications");
+  const filter = $("#liked-filter").value;
+  const trash = filter === "trash";
+  if (trash !== likedState.trash) likedState.selected.clear();
+  likedState.trash = trash;
+  likedState.items = await api(`/api/applications${trash ? "?trash=true" : ""}`);
+  renderLiked();
+  clearTimeout(likedTimer);
+  if (!trash && likedState.items.some(it => ["pending", "running"].includes(it.status)) && $("#tab-liked").classList.contains("active")) {
+    likedTimer = setTimeout(loadLiked, 5000);
+  }
+}
+
+/** Offres affichées après recherche, filtre et tri. */
+function visibleLiked() {
+  const q = $("#liked-search").value.trim().toLowerCase();
+  const filter = $("#liked-filter").value;
+  const sort = $("#liked-sort").value;
+  let items = likedState.items.filter(it => !q || `${it.title} ${it.company}`.toLowerCase().includes(q));
+  if (filter === "ready") items = items.filter(it => it.status === "ready");
+  if (filter === "waiting") items = items.filter(it => ["pending", "running"].includes(it.status));
+  if (filter === "error") items = items.filter(it => it.status === "error");
+  const key = { swiped: it => it.swiped_at || "", published: it => it.published_at || "", company: it => (it.company || "").toLowerCase() }[sort];
+  return items.sort((a, b) => sort === "company" ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a)));
+}
+
+function renderLiked() {
+  const { trash } = likedState;
+  const items = visibleLiked();
+  // ne garder sélectionnées que les offres visibles
+  const visible = new Set(items.map(it => it.id));
+  [...likedState.selected].forEach(id => { if (!visible.has(id)) likedState.selected.delete(id); });
+
+  const errors = likedState.items.filter(it => it.status === "error").length;
+  $("#btn-retry-errors").classList.toggle("hidden", trash || !errors);
+  $("#btn-retry-errors").textContent = `↻ Relancer les erreurs (${errors})`;
+  const n = likedState.selected.size;
+  $("#liked-count").textContent = `${items.length} offre(s)${n ? ` · ${n} sélectionnée(s)` : ""}`;
+  $("#liked-select-all").checked = items.length > 0 && n === items.length;
+  $("#btn-remove-selected").classList.toggle("hidden", trash || !n);
+  $("#btn-restore-selected").classList.toggle("hidden", !trash || !n);
+  $("#btn-purge-selected").classList.toggle("hidden", !trash || !n);
+
   const list = $("#liked-list");
   if (!items.length) {
-    list.replaceChildren(h("p", { class: "muted" }, "Aucune offre retenue pour l'instant. Swipe à droite dans « Découvrir » !"));
+    list.replaceChildren(h("p", { class: "muted" }, trash ? "La corbeille est vide."
+      : likedState.items.length ? "Aucune offre ne correspond à ta recherche." : "Aucune offre à envoyer. Swipe à droite dans « Découvrir » !"));
     return;
   }
   list.replaceChildren(...items.map(it => h("div", {
-    class: `row clickable${it.sent ? " sent" : ""}`,
-    title: "Voir l'offre, le CV et la lettre",
-    onclick: e => { if (!e.target.closest("a, button, input, label")) openDetail(it.id); },
+    class: `row clickable${likedState.selected.has(it.id) ? " selected" : ""}`,
+    title: trash ? "" : "Voir l'offre, le CV et la lettre",
+    onclick: e => { if (!trash && !e.target.closest("a, button, input, label")) openDetail(it.id); },
   },
     h("div", { class: "row-head" },
-      h("div", {},
+      h("label", { class: "row-select", title: "Sélectionner" },
+        h("input", { type: "checkbox", checked: likedState.selected.has(it.id), onchange: e => {
+          e.target.checked ? likedState.selected.add(it.id) : likedState.selected.delete(it.id);
+          renderLiked();
+        } })),
+      h("div", { class: "grow" },
         h("div", { class: "row-title" }, it.title),
         h("div", { class: "muted small" }, [it.company, it.location, it.contract, it.salary].filter(Boolean).join(" · ")),
       ),
-      h("span", { class: `badge ${it.status}` }, STATUS_LABELS[it.status] || it.status),
+      trash ? null : h("span", { class: `badge ${it.status}` }, STATUS_LABELS[it.status] || it.status),
     ),
-    it.notes ? h("div", { class: "notes" }, it.notes) : null,
-    it.error ? h("div", { class: "err" }, it.error) : null,
+    !trash && it.error ? h("div", { class: "err" }, it.error) : null,
     h("div", { class: "row-actions" },
-      it.files.map(k => h("a", { class: "btn", href: `/api/applications/${it.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
-      it.url ? h("a", { class: "btn ghost", href: it.url, target: "_blank", rel: "noopener noreferrer" }, "Offre ↗") : null,
-      ["ready", "error", "none"].includes(it.status)
-        ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${it.id}/regenerate`, { method: "POST" }); loadLiked(); } }, "↻ Régénérer")
-        : null,
-      it.status !== "none" ? h("span", { class: "checks" }, h("label", {},
-        h("input", { type: "checkbox", checked: !!it.sent, onchange: async e => { await api(`/api/applications/${it.id}/sent`, { method: "POST", json: { sent: e.target.checked } }); loadLiked(); } }),
-        "Candidature envoyée")) : null,
+      trash ? [
+        h("button", { class: "btn ghost", onclick: () => bulk("restore", [it.id]) }, "↩ Restaurer"),
+        h("button", { class: "btn ghost danger", onclick: () => bulk("purge", [it.id]) }, "Supprimer définitivement"),
+      ] : [
+        it.status === "ready" ? h("button", { class: "btn primary", onclick: () => openDetail(it.id, "tracking") }, "✉ Marquer comme envoyée") : null,
+        ...it.files.map(k => h("a", { class: "btn", href: `/api/applications/${it.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
+        it.url ? h("a", { class: "btn ghost", href: it.url, target: "_blank", rel: "noopener noreferrer" }, "Offre ↗") : null,
+        ["ready", "error", "none"].includes(it.status)
+          ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${it.id}/regenerate`, { method: "POST" }); loadLiked(); } }, "↻ Régénérer")
+          : null,
+        h("button", { class: "btn ghost danger", onclick: () => bulk("remove", [it.id]) }, "Retirer"),
+      ],
     ),
   )));
-  clearTimeout(likedTimer);
-  if (items.some(it => ["pending", "running"].includes(it.status)) && $("#tab-liked").classList.contains("active")) {
-    likedTimer = setTimeout(loadLiked, 4000);
-  }
 }
+
+/** Retirer / restaurer / supprimer définitivement une ou plusieurs offres. */
+async function bulk(action, ids) {
+  if (!ids.length) return;
+  if (action === "purge" && !confirm(`Supprimer définitivement ${ids.length} offre(s) ? Leurs CV et lettres générés seront effacés. Cette action est irréversible.`)) return;
+  await api(`/api/applications/${action}`, { method: "POST", json: { ids } });
+  ids.forEach(id => likedState.selected.delete(id));
+  if (action === "remove") {
+    toastAction(`${ids.length} offre(s) retirée(s)`, "Annuler", async () => {
+      await api("/api/applications/restore", { method: "POST", json: { ids } });
+      loadLiked();
+      refreshStatus();
+    });
+  } else {
+    toast(action === "restore" ? "Offre(s) restaurée(s)" : "Offre(s) supprimée(s) définitivement");
+  }
+  loadLiked();
+  refreshStatus();
+}
+
+/** Message temporaire avec un bouton (ex. « Annuler »). */
+function toastAction(msg, label, onClick) {
+  const t = $("#toast");
+  t.replaceChildren(msg, " ", h("button", { class: "toast-btn", onclick: () => { t.classList.add("hidden"); onClick(); } }, label));
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 7000);
+}
+
+$("#liked-search").addEventListener("input", renderLiked);
+$("#liked-sort").addEventListener("change", renderLiked);
+$("#liked-filter").addEventListener("change", loadLiked);
+$("#liked-select-all").addEventListener("change", e => {
+  likedState.selected.clear();
+  if (e.target.checked) visibleLiked().forEach(it => likedState.selected.add(it.id));
+  renderLiked();
+});
+$("#btn-remove-selected").addEventListener("click", () => bulk("remove", [...likedState.selected]));
+$("#btn-restore-selected").addEventListener("click", () => bulk("restore", [...likedState.selected]));
+$("#btn-purge-selected").addEventListener("click", () => bulk("purge", [...likedState.selected]));
+$("#btn-retry-errors").addEventListener("click", async () => {
+  const r = await api("/api/applications/retry-errors", { method: "POST" });
+  toast(`${r.retried} génération(s) relancée(s)`);
+  loadLiked();
+});
 loaders.liked = loadLiked;
 
-const detailState = { id: null, data: null, pane: "cv", timer: null };
+// ---------- Fiche détaillée d'une offre ----------
+const detailState = { id: null, data: null, pane: "cv", timer: null, followup: null };
 
-async function openDetail(id) {
+async function openDetail(id, pane) {
+  if (detailState.id !== id) detailState.followup = null;
   detailState.id = id;
+  if (pane) detailState.pane = pane;
   try {
     detailState.data = await api(`/api/applications/${id}`);
   } catch (e) { toast(e.message); return; }
@@ -295,29 +413,38 @@ function closeDetail() {
   document.body.style.overflow = "";
   clearTimeout(detailState.timer);
   detailState.id = null;
-  if ($("#tab-liked").classList.contains("active")) loadLiked();
+  refreshActiveTab();
+  refreshStatus();
+}
+
+function refreshActiveTab() {
+  const active = $(".tabs button.active")?.dataset.tab;
+  if (["liked", "tracking", "agenda"].includes(active)) loaders[active]();
 }
 
 function renderDetail() {
-  const { offer: o, application: a, documents: docs } = detailState.data;
+  const { offer: o, application: a, documents: docs, tracking: t } = detailState.data;
   const status = a ? a.status : "none";
+  const stage = t.stage || "to_apply";
   $("#detail-source").textContent = [SOURCE_LABELS[o.source] || o.source, o.published_at && `publiée ${daysAgo(o.published_at)}`].filter(Boolean).join(" · ");
   $("#detail-title").textContent = o.title;
   $("#detail-company").textContent = o.company || "Entreprise non précisée";
   $("#detail-tags").replaceChildren(...[o.location && `📍 ${o.location}`, o.contract && `📄 ${o.contract}`, o.salary && `💶 ${o.salary}`]
-    .filter(Boolean).map(t => h("span", { class: "tag" }, t)));
+    .filter(Boolean).map(x => h("span", { class: "tag" }, x)));
 
   const files = a ? a.files : [];
   $("#detail-actions").replaceChildren(
-    h("span", { class: `badge ${status}` }, STATUS_LABELS[status] || status),
+    h("span", { class: `badge stage-${stage}` }, STAGE_LABELS[stage]),
+    h("span", { class: `badge ${status}` }, `Documents : ${STATUS_LABELS[status] || status}`),
+    stage === "to_apply" && o.status === "liked"
+      ? h("button", { class: "btn primary", onclick: () => { detailState.pane = "tracking"; renderDetail(); } }, "✉ Marquer comme envoyée") : "",
     ...files.map(k => h("a", { class: "btn", href: `/api/applications/${o.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
     o.url ? h("a", { class: "btn ghost", href: o.url, target: "_blank", rel: "noopener noreferrer" }, "Offre d'origine ↗") : "",
     ["ready", "error", "none"].includes(status)
       ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${o.id}/regenerate`, { method: "POST" }); openDetail(o.id); } }, "↻ Régénérer")
       : "",
-    a ? h("span", { class: "checks" }, h("label", {},
-      h("input", { type: "checkbox", checked: !!a.sent, onchange: async e => { await api(`/api/applications/${o.id}/sent`, { method: "POST", json: { sent: e.target.checked } }); } }),
-      "Candidature envoyée")) : "",
+    stage === "to_apply" && o.status === "liked"
+      ? h("button", { class: "btn ghost danger", onclick: async () => { await bulk("remove", [o.id]); closeDetail(); } }, "Retirer") : "",
   );
 
   $$("#detail-tabs button").forEach(b => b.classList.toggle("active", b.dataset.pane === detailState.pane));
@@ -325,7 +452,9 @@ function renderDetail() {
   const pane = detailState.pane;
   const waiting = ["pending", "running"].includes(status);
 
-  if (pane === "offer") {
+  if (pane === "tracking") {
+    body.replaceChildren(trackingPane(o, t));
+  } else if (pane === "offer") {
     body.replaceChildren(h("div", { class: "offer-text" }, o.description || "Pas de description. Ouvre l'offre d'origine."));
   } else if (pane === "notes") {
     body.replaceChildren(a && a.notes ? h("div", { class: "notes" }, a.notes)
@@ -341,23 +470,353 @@ function renderDetail() {
       body.replaceChildren(
         h("div", { class: "doc-tools" },
           h("span", { class: "muted small" }, `${changed} paragraphe(s) adapté(s), surlignés ci-dessous. Mise en page complète dans le .docx.`),
-          h("button", { class: "btn ghost", onclick: async () => {
-            try { await navigator.clipboard.writeText(paras.map(x => x.text).join("\n\n")); toast("Texte copié"); }
-            catch (_) { toast("Copie impossible dans ce navigateur"); }
-          } }, "📋 Copier le texte"),
+          h("button", { class: "btn ghost", onclick: () => copyText(paras.map(x => x.text).join("\n\n")) }, "📋 Copier le texte"),
         ),
         h("div", { class: "doc-view" }, paras.map(x => h("p", { class: x.changed ? "changed" : "" }, x.text))),
       );
     }
   }
   clearTimeout(detailState.timer);
-  if (waiting) detailState.timer = setTimeout(() => { if (detailState.id) openDetail(detailState.id); }, 5000);
+  if (waiting && pane !== "tracking") detailState.timer = setTimeout(() => { if (detailState.id) openDetail(detailState.id); }, 5000);
+}
+
+function select(name, options, value) {
+  return h("select", { name }, Object.entries(options).map(([k, label]) => h("option", { value: k, selected: k === value }, label)));
+}
+
+async function changeStage(offerId, stage, date, note) {
+  try {
+    await api(`/api/tracking/${offerId}/stage`, { method: "POST", json: { stage, date: date || null, note: note || "" } });
+    toast(`Étape : ${STAGE_LABELS[stage]}`);
+    openDetail(offerId);
+    refreshStatus();
+  } catch (e) { toast(e.message); }
+}
+
+function trackingPane(o, t) {
+  const stage = t.stage || "to_apply";
+  const wrap = h("div", { class: "tracking-pane" });
+
+  // 1) Envoi, ou changement d'étape
+  if (stage === "to_apply") {
+    const date = h("input", { type: "date", value: todayIso() });
+    const channel = select("channel", CHANNEL_LABELS, "site");
+    wrap.append(h("div", { class: "panel tight" },
+      h("h3", {}, "Marquer comme envoyée"),
+      h("div", { class: "grid2" }, h("label", {}, "Date d'envoi", date), h("label", {}, "Canal", channel)),
+      h("button", { class: "btn primary", onclick: async () => {
+        await api(`/api/tracking/${o.id}`, { method: "PUT", json: { channel: channel.value } });
+        changeStage(o.id, "sent", date.value);
+      } }, "✉ Candidature envoyée"),
+    ));
+  } else {
+    const sel = select("stage", STAGE_LABELS, stage);
+    const date = h("input", { type: "date", value: todayIso() });
+    const note = h("input", { placeholder: "Précision (facultatif) : ex. refus par e-mail" });
+    wrap.append(h("div", { class: "panel tight" },
+      h("h3", {}, "Étape"),
+      h("div", { class: "grid3" }, h("label", {}, "Nouvelle étape", sel), h("label", {}, "Date", date), h("label", {}, "Précision", note)),
+      h("button", { class: "btn primary", onclick: () => changeStage(o.id, sel.value, date.value, note.value) }, "Mettre à jour l'étape"),
+    ));
+  }
+
+  // 2) Rappels de relance
+  if (t.followup_due || t.suggest_no_response || ["sent", "followed_up"].includes(stage)) {
+    const box = h("div", { class: `panel tight ${t.followup_due || t.suggest_no_response ? "reminder" : ""}` });
+    if (t.suggest_no_response) box.append(h("p", {}, `⏳ Envoyée il y a ${t.days_since_sent} jours, toujours sans réponse.`),
+      h("button", { class: "btn", onclick: () => changeStage(o.id, "no_response") }, "Passer en « Sans réponse »"));
+    else if (t.followup_due) box.append(h("p", {}, `🔔 Pas de nouvelles depuis un moment : c'est le bon moment pour relancer.`));
+    else box.append(h("h3", {}, "Relance"));
+    const text = detailState.followup ?? t.followup_text;
+    const msg = h("span", { class: "muted small" });
+    box.append(h("div", { class: "item-actions" },
+      h("button", { class: "btn", onclick: async e => {
+        e.target.disabled = true; msg.textContent = "Claude rédige la relance…";
+        const r = await api(`/api/tracking/${o.id}/followup`, { method: "POST" });
+        e.target.disabled = false;
+        if (r.ok) { detailState.followup = r.text; detailState.data.tracking.followup_text = r.text; renderDetail(); }
+        else msg.textContent = r.message;
+      } }, text ? "↻ Rédiger une autre relance" : "✉ Rédiger une relance avec Claude"),
+      stage === "sent" ? h("button", { class: "btn ghost", onclick: () => changeStage(o.id, "followed_up") }, "J'ai relancé") : "",
+      msg));
+    if (text) box.append(h("div", { class: "notes" }, text), h("button", { class: "btn ghost", onclick: () => copyText(text) }, "📋 Copier"));
+    wrap.append(box);
+  }
+
+  // 3) Informations de suivi
+  const inputs = {
+    sent_at: h("input", { type: "date", value: t.sent_at || "" }),
+    channel: select("channel", { "": "—", ...CHANNEL_LABELS }, t.channel || ""),
+    contact_name: h("input", { value: t.contact_name || "", placeholder: "Nom, fonction" }),
+    contact_email: h("input", { type: "email", value: t.contact_email || "" }),
+    contact_phone: h("input", { type: "tel", value: t.contact_phone || "" }),
+    tracking_notes: h("textarea", { rows: 3, placeholder: "Notes libres" }, t.tracking_notes || ""),
+  };
+  const saved = h("span", { class: "muted small" });
+  wrap.append(h("div", { class: "panel tight" },
+    h("h3", {}, "Informations"),
+    h("div", { class: "grid2" },
+      h("label", {}, "Date d'envoi", inputs.sent_at), h("label", {}, "Canal", inputs.channel),
+      h("label", {}, "Contact", inputs.contact_name), h("label", {}, "E-mail du contact", inputs.contact_email),
+      h("label", {}, "Téléphone du contact", inputs.contact_phone)),
+    h("label", {}, "Notes", inputs.tracking_notes),
+    h("div", { class: "item-actions" }, h("button", { class: "btn primary", onclick: async () => {
+      const data = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+      detailState.data.tracking = await api(`/api/tracking/${o.id}`, { method: "PUT", json: data });
+      saved.textContent = "Enregistré ✓";
+      setTimeout(() => (saved.textContent = ""), 2000);
+    } }, "Enregistrer"), saved),
+  ));
+
+  // 4) Entretiens
+  wrap.append(h("div", { class: "panel tight" },
+    h("div", { class: "panel-head" }, h("h3", {}, "Entretiens"),
+      h("button", { class: "btn", onclick: () => openInterview(null, { offer_id: o.id }) }, "+ Planifier un entretien")),
+    t.interviews.length ? h("div", { class: "mini-list" }, t.interviews.map(iv => interviewItem(iv)))
+      : h("p", { class: "muted small" }, "Aucun entretien pour l'instant."),
+  ));
+
+  // 5) Historique
+  const evText = h("input", { placeholder: "Ajouter un événement : ex. appel de la RH" });
+  const evDate = h("input", { type: "date", value: todayIso() });
+  wrap.append(h("div", { class: "panel tight" },
+    h("h3", {}, "Historique"),
+    h("div", { class: "event-add" }, evText, evDate, h("button", { class: "btn", onclick: async () => {
+      if (!evText.value.trim()) return;
+      detailState.data.tracking = await api(`/api/tracking/${o.id}/events`, { method: "POST", json: { text: evText.value, date: evDate.value } });
+      renderDetail();
+    } }, "Ajouter")),
+    t.events.length ? h("ul", { class: "timeline" }, t.events.map(ev => h("li", { class: `ev-${ev.kind}` },
+      h("span", { class: "muted small" }, fmtDate(ev.at)), " ", ev.text,
+      h("button", { class: "link-btn", title: "Supprimer", onclick: async () => {
+        await api(`/api/tracking/events/${ev.id}`, { method: "DELETE" });
+        openDetail(o.id);
+      } }, "×"))))
+      : h("p", { class: "muted small" }, "Rien pour l'instant."),
+  ));
+  return wrap;
 }
 
 $$("#detail-tabs button").forEach(b => b.addEventListener("click", () => { detailState.pane = b.dataset.pane; renderDetail(); }));
 $("#detail-close").addEventListener("click", closeDetail);
 $("#detail").addEventListener("click", e => { if (e.target.id === "detail") closeDetail(); });
-document.addEventListener("keydown", e => { if (e.key === "Escape" && detailState.id) closeDetail(); });
+
+// ---------- Candidatures ----------
+const trackingState = { stage: "all" };
+
+async function loadTracking() {
+  const { items, stats } = await api("/api/tracking");
+  const st = stats;
+  $("#tracking-stats").replaceChildren(
+    statCard(st.total, "candidatures envoyées"),
+    statCard(st.this_week, "cette semaine", `${st.this_month} ce mois-ci`),
+    statCard(`${st.response_rate} %`, "taux de réponse", st.avg_response_days !== null ? `réponse en ${st.avg_response_days} j en moyenne` : ""),
+    statCard(`${st.interview_rate} %`, "décrochent un entretien"),
+    statCard(st.followups_due, "relances à faire", st.no_response_suggested ? `${st.no_response_suggested} sans réponse ?` : "", st.followups_due ? "warn" : ""),
+  );
+  const chips = [["all", "Toutes", st.total], ["followup", "🔔 À relancer", st.followups_due],
+    ...Object.entries(st.by_stage).filter(([, n]) => n).map(([k, n]) => [k, STAGE_LABELS[k], n])];
+  if (!chips.some(([k]) => k === trackingState.stage)) trackingState.stage = "all";
+  $("#tracking-stages").replaceChildren(...chips.map(([k, label, n]) => h("button", {
+    class: `chip${trackingState.stage === k ? " active" : ""}`,
+    onclick: () => { trackingState.stage = k; loadTracking(); },
+  }, `${label} `, h("span", { class: "chip-n" }, n))));
+
+  const shown = items.filter(it => trackingState.stage === "all" ? true
+    : trackingState.stage === "followup" ? it.followup_due || it.suggest_no_response : it.stage === trackingState.stage);
+  const list = $("#tracking-list");
+  if (!items.length) {
+    list.replaceChildren(h("p", { class: "muted" }, "Aucune candidature envoyée pour l'instant. Dans « Retenues », ouvre une offre et clique sur « Marquer comme envoyée »."));
+    return;
+  }
+  list.replaceChildren(...shown.map(it => h("div", { class: "row clickable", onclick: () => openDetail(it.id, "tracking") },
+    h("div", { class: "row-head" },
+      h("div", { class: "grow" },
+        h("div", { class: "row-title" }, `${it.company || "Entreprise non précisée"} — ${it.title}`),
+        h("div", { class: "muted small" }, [
+          it.sent_at && `envoyée le ${fmtDate(it.sent_at)}${it.days_since_sent !== null ? ` (il y a ${it.days_since_sent} j)` : ""}`,
+          it.channel && CHANNEL_LABELS[it.channel], it.contact_name && `contact : ${it.contact_name}`,
+        ].filter(Boolean).join(" · ")),
+        it.next_interview ? h("div", { class: "small" }, `📅 Entretien le ${fmtDate(it.next_interview)} à ${fmtTime(it.next_interview)}`) : null,
+      ),
+      h("div", { class: "badges" },
+        it.followup_due ? h("span", { class: "badge warn" }, "🔔 À relancer") : null,
+        it.suggest_no_response ? h("span", { class: "badge warn" }, "⏳ Sans réponse ?") : null,
+        h("span", { class: `badge stage-${it.stage}` }, STAGE_LABELS[it.stage] || it.stage)),
+    ),
+  )));
+}
+
+function statCard(value, label, sub = "", cls = "") {
+  return h("div", { class: `stat ${cls}` }, h("div", { class: "stat-v" }, String(value)), h("div", { class: "stat-l" }, label),
+    sub ? h("div", { class: "muted small" }, sub) : null);
+}
+loaders.tracking = loadTracking;
+
+// ---------- Agenda ----------
+const MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+const agendaState = { month: new Date(new Date().getFullYear(), new Date().getMonth(), 1) };
+const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+function interviewItem(iv) {
+  const past = iv.start < new Date().toISOString().slice(0, 16);
+  return h("button", { class: `iv-item${past && !iv.outcome ? " todo" : ""}`, onclick: () => openInterview(iv.id) },
+    h("span", { class: "iv-when" }, `${fmtDate(iv.start)} · ${fmtTime(iv.start)}`),
+    h("span", { class: "iv-what" }, iv.offer_company ? `${iv.offer_company} — ${iv.offer_title}` : iv.title || "Entretien"),
+    h("span", { class: "muted small" }, [KIND_LABELS[iv.kind], past ? OUTCOME_LABELS[iv.outcome || ""] : ""].filter(Boolean).join(" · ")));
+}
+
+async function loadAgenda() {
+  const m = agendaState.month;
+  const first = new Date(m.getFullYear(), m.getMonth(), 1);
+  const next = new Date(m.getFullYear(), m.getMonth() + 1, 1);
+  const gridStart = new Date(first);
+  gridStart.setDate(first.getDate() - ((first.getDay() + 6) % 7));   // lundi
+  const gridEnd = new Date(gridStart);
+  gridEnd.setDate(gridStart.getDate() + 42);
+  const data = await api(`/api/interviews?start=${isoDay(gridStart)}&end=${isoDay(gridEnd)}`);
+  const upcoming = await api(`/api/interviews?start=${new Date().toISOString().slice(0, 16)}`);
+
+  $("#cal-title").textContent = `${MONTHS[m.getMonth()]} ${m.getFullYear()}`;
+  const byDay = {};
+  data.items.forEach(iv => (byDay[iv.start.slice(0, 10)] ||= []).push(iv));
+  const today = isoDay(new Date());
+  const cells = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."].map(d => h("div", { class: "cal-dow" }, d));
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart);
+    d.setDate(gridStart.getDate() + i);
+    const key = isoDay(d);
+    cells.push(h("div", {
+      class: `cal-day${d.getMonth() !== m.getMonth() ? " out" : ""}${key === today ? " today" : ""}`,
+      title: "Ajouter un entretien ce jour-là",
+      onclick: e => { if (!e.target.closest(".cal-ev")) openInterview(null, { date: key }); },
+    },
+      h("span", { class: "cal-num" }, d.getDate()),
+      (byDay[key] || []).map(iv => h("button", {
+        class: `cal-ev kind-${iv.kind}${iv.outcome ? ` out-${iv.outcome}` : ""}`,
+        onclick: () => openInterview(iv.id),
+        title: `${fmtTime(iv.start)} — ${iv.offer_company || iv.title}`,
+      }, `${fmtTime(iv.start)} ${iv.offer_company || iv.title || "Entretien"}`)),
+    ));
+  }
+  $("#cal-grid").replaceChildren(...cells);
+  $("#agenda-todo-panel").classList.toggle("hidden", !data.to_complete.length);
+  $("#agenda-todo").replaceChildren(...data.to_complete.map(interviewItem));
+  $("#agenda-upcoming").replaceChildren(...(upcoming.items.length ? upcoming.items.slice(0, 12).map(interviewItem)
+    : [h("p", { class: "muted small" }, "Aucun entretien prévu.")]));
+}
+$("#cal-prev").addEventListener("click", () => { const m = agendaState.month; agendaState.month = new Date(m.getFullYear(), m.getMonth() - 1, 1); loadAgenda(); });
+$("#cal-next").addEventListener("click", () => { const m = agendaState.month; agendaState.month = new Date(m.getFullYear(), m.getMonth() + 1, 1); loadAgenda(); });
+$("#cal-today").addEventListener("click", () => { const n = new Date(); agendaState.month = new Date(n.getFullYear(), n.getMonth(), 1); loadAgenda(); });
+$("#btn-new-interview").addEventListener("click", () => openInterview(null, {}));
+loaders.agenda = loadAgenda;
+
+// ---------- Fenêtre d'entretien ----------
+const ivState = { id: null };
+
+async function openInterview(id, defaults = {}) {
+  ivState.id = id;
+  const form = $("#iv-form");
+  form.reset();
+  $("#iv-texts").replaceChildren();
+  $("#iv-ai-msg").textContent = "";
+  // candidatures proposées : envoyées + retenues
+  const [tracked, liked] = await Promise.all([api("/api/tracking"), api("/api/applications")]);
+  const options = [["", "— Aucune —"],
+    ...tracked.items.map(it => [it.id, `${it.company || "?"} — ${it.title}`]),
+    ...liked.map(it => [it.id, `${it.company || "?"} — ${it.title} (à envoyer)`])];
+  let iv = {};
+  if (id) {
+    const all = await api("/api/interviews");
+    iv = all.items.find(x => x.id === id) || {};
+    if (iv.offer_id && !options.some(([k]) => k === iv.offer_id)) options.push([iv.offer_id, `${iv.offer_company || "?"} — ${iv.offer_title || ""}`]);
+  }
+  $("#iv-offer").replaceChildren(...options.map(([k, label]) => h("option", { value: k }, label)));
+  $("#iv-kind").replaceChildren(...Object.entries(KIND_LABELS).map(([k, l]) => h("option", { value: k }, l)));
+  $("#iv-outcome").replaceChildren(...Object.entries(OUTCOME_LABELS).map(([k, l]) => h("option", { value: k }, k ? l : "—")));
+  const v = { ...defaults, ...iv };
+  form.offer_id.value = v.offer_id || "";
+  form.title.value = v.title || "";
+  form.date.value = v.start ? v.start.slice(0, 10) : v.date || todayIso();
+  form.time.value = v.start ? v.start.slice(11, 16) : "10:00";
+  form.duration_min.value = v.duration_min || 60;
+  form.kind.value = v.kind || "visio";
+  form.location.value = v.location || "";
+  form.people.value = v.people || "";
+  form.notes.value = v.notes || "";
+  form.outcome.value = v.outcome || "";
+  $("#iv-title").textContent = id ? "Entretien" : "Nouvel entretien";
+  $("#iv-delete").classList.toggle("hidden", !id);
+  $("#iv-ai").classList.toggle("hidden", !id);
+  if (id) showIvTexts(iv);
+  $("#iv-modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function showIvTexts(iv) {
+  const blocks = [];
+  if (iv.prep_text) blocks.push(h("h4", {}, "Préparation"), h("div", { class: "notes" }, iv.prep_text),
+    h("button", { type: "button", class: "btn ghost", onclick: () => copyText(iv.prep_text) }, "📋 Copier"));
+  if (iv.thanks_text) blocks.push(h("h4", {}, "E-mail de remerciement"), h("div", { class: "notes" }, iv.thanks_text),
+    h("button", { type: "button", class: "btn ghost", onclick: () => copyText(iv.thanks_text) }, "📋 Copier"));
+  $("#iv-texts").replaceChildren(...blocks);
+  $("#iv-prep").textContent = iv.prep_text ? "↻ Refaire la préparation" : "🧠 Préparer l'entretien avec Claude";
+  $("#iv-thanks").textContent = iv.thanks_text ? "↻ Autre e-mail de remerciement" : "✉ E-mail de remerciement";
+}
+
+function closeInterview() {
+  $("#iv-modal").classList.add("hidden");
+  if ($("#detail").classList.contains("hidden")) document.body.style.overflow = "";
+  ivState.id = null;
+  if (detailState.id) openDetail(detailState.id);
+  refreshActiveTab();
+  refreshStatus();
+}
+
+$("#iv-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  const data = {
+    offer_id: f.offer_id.value || null, title: f.title.value, start: `${f.date.value}T${f.time.value}`,
+    duration_min: Number(f.duration_min.value) || 60, kind: f.kind.value, location: f.location.value,
+    people: f.people.value, notes: f.notes.value, outcome: f.outcome.value,
+  };
+  if (!data.offer_id && !data.title.trim()) { toast("Choisis une candidature ou donne un intitulé"); return; }
+  try {
+    if (ivState.id) await api(`/api/interviews/${ivState.id}`, { method: "PUT", json: data });
+    else await api("/api/interviews", { method: "POST", json: data });
+    toast("Entretien enregistré");
+    closeInterview();
+  } catch (err) { toast(err.message); }
+});
+$("#iv-delete").addEventListener("click", async () => {
+  if (!confirm("Supprimer cet entretien ?")) return;
+  await api(`/api/interviews/${ivState.id}`, { method: "DELETE" });
+  toast("Entretien supprimé");
+  closeInterview();
+});
+for (const [btnId, path, wait] of [["#iv-prep", "prep", "Claude prépare ta fiche (jusqu'à 2 minutes)…"], ["#iv-thanks", "thanks", "Claude rédige l'e-mail…"]]) {
+  $(btnId).addEventListener("click", async e => {
+    const id = ivState.id;
+    e.target.disabled = true;
+    $("#iv-ai-msg").textContent = wait;
+    const r = await api(`/api/interviews/${id}/${path}`, { method: "POST" });
+    e.target.disabled = false;
+    $("#iv-ai-msg").textContent = r.ok ? "" : r.message;
+    if (r.ok && ivState.id === id) {
+      const all = await api("/api/interviews");
+      showIvTexts(all.items.find(x => x.id === id) || {});
+    }
+  });
+}
+$("#iv-close").addEventListener("click", closeInterview);
+$("#iv-modal").addEventListener("click", e => { if (e.target.id === "iv-modal") closeInterview(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (!$("#iv-modal").classList.contains("hidden")) closeInterview();
+  else if (detailState.id) closeDetail();
+});
+$("#next-interview").addEventListener("click", () => showTab("agenda"));
 
 // ---------- Profil ----------
 const EXP_FIELDS = [
@@ -509,7 +968,7 @@ loaders.profile = loadProfile;
 
 // ---------- Réglages ----------
 const LIST_FIELDS = ["keywords", "excluded"];
-const NUM_FIELDS = ["radius_km", "max_age_days", "collect_hour", "email_days"];
+const NUM_FIELDS = ["radius_km", "max_age_days", "collect_hour", "email_days", "followup_days", "no_response_days"];
 
 async function loadSettings() {
   const { settings: s, contracts, sources } = await api("/api/settings");

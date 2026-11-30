@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS offers (
     url TEXT NOT NULL DEFAULT '',
     published_at TEXT NOT NULL DEFAULT '',
     collected_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'new',      -- new | liked | rejected
+    status TEXT NOT NULL DEFAULT 'new',      -- new | liked | rejected | removed | purged
     swiped_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_offers_status ON offers(status);
@@ -70,6 +70,32 @@ CREATE TABLE IF NOT EXISTS applications (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS application_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id INTEGER NOT NULL REFERENCES offers(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'note',      -- stage | note | interview
+    text TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_events_offer ON application_events(offer_id);
+
+CREATE TABLE IF NOT EXISTS interviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id INTEGER REFERENCES offers(id) ON DELETE SET NULL,
+    title TEXT NOT NULL DEFAULT '',
+    start TEXT NOT NULL,                     -- AAAA-MM-JJTHH:MM
+    duration_min INTEGER NOT NULL DEFAULT 60,
+    kind TEXT NOT NULL DEFAULT 'visio',      -- phone | visio | onsite | test
+    location TEXT NOT NULL DEFAULT '',
+    people TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT '',        -- '' | positive | negative | waiting
+    prep_text TEXT NOT NULL DEFAULT '',
+    thanks_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interviews_start ON interviews(start);
 
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,11 +144,39 @@ def get_conn():
         conn.close()
 
 
+# Colonnes ajoutées après la première version : créées au démarrage si elles manquent.
+MIGRATIONS = {
+    "applications": {
+        "stage": "TEXT NOT NULL DEFAULT 'to_apply'",
+        "sent_at": "TEXT NOT NULL DEFAULT ''",
+        "channel": "TEXT NOT NULL DEFAULT ''",
+        "contact_name": "TEXT NOT NULL DEFAULT ''",
+        "contact_email": "TEXT NOT NULL DEFAULT ''",
+        "contact_phone": "TEXT NOT NULL DEFAULT ''",
+        "tracking_notes": "TEXT NOT NULL DEFAULT ''",
+        "stage_changed_at": "TEXT NOT NULL DEFAULT ''",
+        "followup_text": "TEXT NOT NULL DEFAULT ''",
+    },
+}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, columns in MIGRATIONS.items():
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    # ancienne case « Candidature envoyée » -> étape « Envoyée »
+    conn.execute("UPDATE applications SET stage = 'sent', sent_at = substr(updated_at, 1, 10), "
+                 "stage_changed_at = updated_at WHERE sent = 1 AND stage = 'to_apply'")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with get_conn() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        migrate(conn)
 
 
 def rows(cursor) -> list[dict]:

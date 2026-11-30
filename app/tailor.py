@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from datetime import date
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from .sources.base import strip_accents
 log = logging.getLogger(__name__)
 _queue: "queue.Queue[int]" = queue.Queue()
 _worker: threading.Thread | None = None
+PAUSE_SECONDS = 30 * 60
+_pause_until = 0.0   # horodatage (time.time()) jusqu'auquel la file est en pause
 
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
         "septembre", "octobre", "novembre", "décembre"]
@@ -183,8 +186,14 @@ def _set(offer_id: int, **fields) -> None:
 
 
 def _still_wanted(offer_id: int) -> bool:
+    """Vrai si la candidature existe toujours et que l'offre n'a pas été retirée."""
     with db.get_conn() as conn:
-        return conn.execute("SELECT 1 FROM applications WHERE offer_id = ?", (offer_id,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM applications a JOIN offers o ON o.id = a.offer_id "
+                            "WHERE a.offer_id = ? AND o.status = 'liked'", (offer_id,)).fetchone() is not None
+
+
+def paused_until() -> float:
+    return _pause_until if _pause_until > time.time() else 0.0
 
 
 def process(offer_id: int) -> None:
@@ -238,6 +247,12 @@ def process(offer_id: int) -> None:
                 files[f"{kind}_pdf"] = str(pdf)
         (folder / "notes.txt").write_text(result["notes"], encoding="utf-8")
         _set(offer_id, status="ready", notes=result["notes"], output_dir=str(folder), files=json.dumps(files))
+    except claude_cli.ClaudeLimitError as e:  # limite d'usage : pause puis nouvel essai automatique
+        global _pause_until
+        log.warning("Claude indisponible, pause de la file : %s", e)
+        _pause_until = time.time() + PAUSE_SECONDS
+        _set(offer_id, status="pending", error=str(e)[:1000])
+        _queue.put(offer_id)
     except Exception as e:
         log.exception("Adaptation de l'offre %s", offer_id)
         _set(offer_id, status="error", error=str(e)[:1000])
@@ -271,10 +286,25 @@ def cancel(offer_id: int) -> None:
 def _loop() -> None:
     while True:
         offer_id = _queue.get()
+        while time.time() < _pause_until:
+            time.sleep(15)
         try:
             process(offer_id)
         finally:
             _queue.task_done()
+
+
+def retry_errors() -> int:
+    """Relance toutes les générations en erreur (offres encore retenues)."""
+    with db.get_conn() as conn:
+        ids = [r[0] for r in conn.execute(
+            "SELECT a.offer_id FROM applications a JOIN offers o ON o.id = a.offer_id "
+            "WHERE a.status = 'error' AND o.status = 'liked'")]
+    global _pause_until
+    _pause_until = 0.0
+    for offer_id in ids:
+        enqueue(offer_id)
+    return len(ids)
 
 
 def start_worker() -> None:

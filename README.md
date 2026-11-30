@@ -63,6 +63,27 @@ Sites écartés :
 
 Pour ajouter une source, crée une classe `JobSource` dans `app/sources/` et ajoute-la à `SOURCES`.
 
+## Suivre ses candidatures
+
+- **Retenues**, les offres à envoyer :
+  - recherche, tri et filtres ;
+  - « Retirer », seul ou en sélection multiple, avec annulation possible ;
+  - une **corbeille** pour restaurer une offre ou la supprimer définitivement (ses documents générés sont alors effacés) ;
+  - « Relancer les erreurs » pour les rédactions qui ont échoué.
+- **Marquer comme envoyée**, depuis la fiche d'une offre (onglet « Suivi ») : la candidature passe dans **Candidatures**.
+- **Candidatures**, le suivi de ce qui est parti :
+  - les étapes : Envoyée → Relancée → Entretien → Offre reçue → Acceptée, ou Refusée / Abandonnée / Sans réponse ;
+  - le contact, des notes et un historique daté ;
+  - un tableau de bord (envois, taux de réponse, taux d'entretien) ;
+  - un **export CSV**, utilisable comme justificatif de recherche d'emploi.
+- **Relances** :
+  - le badge « À relancer » apparaît après 10 jours sans nouvelle, et « Sans réponse ? » est proposé après 30 jours (délais réglables) ;
+  - Claude peut rédiger l'e-mail de relance.
+- **Agenda**, les entretiens :
+  - vue mensuelle, liste « À venir » et liste « À compléter » pour noter le résultat des entretiens passés ;
+  - le prochain entretien s'affiche dans la barre du haut ;
+  - pour chaque entretien, Claude peut préparer une fiche (pitch, questions probables, points à mettre en avant, questions à poser) et rédiger l'e-mail de remerciement.
+
 ## Fichiers produits
 
 `data/outputs/<date>_<entreprise>_<poste>/` contient `CV.docx`, `Lettre.docx` et `notes.txt`, plus les PDF si LibreOffice est installé (`sudo apt install libreoffice-writer`).

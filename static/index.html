@@ -13,10 +13,13 @@
     <nav class="tabs" role="tablist">
       <button data-tab="swipe" class="active">Découvrir <span class="pill" id="count-new">0</span></button>
       <button data-tab="liked">Retenues <span class="pill" id="count-liked">0</span></button>
+      <button data-tab="tracking">Candidatures <span class="pill" id="count-tracked">0</span><span class="pill warn hidden" id="count-followups" title="Relances à faire"></span></button>
+      <button data-tab="agenda">Agenda</button>
       <button data-tab="profile">Mon profil</button>
       <button data-tab="settings">Réglages</button>
       <button data-tab="runs">Journal</button>
     </nav>
+    <button id="next-interview" class="next-iv hidden" title="Voir l'agenda"></button>
     <div class="collect">
       <span id="collect-info" class="muted"></span>
       <button id="btn-collect" class="btn">Collecter maintenant</button>
@@ -45,8 +48,78 @@
     <!-- RETENUES -->
     <section id="tab-liked" class="tab">
       <h2>Offres retenues</h2>
-      <p class="muted">Pour chaque offre retenue, Claude prépare un CV et une lettre adaptés à partir de ton profil.</p>
+      <p class="muted">Pour chaque offre retenue, Claude prépare un CV et une lettre adaptés. Une fois ta candidature envoyée,
+        clique sur « Marquer comme envoyée » : elle passe dans l'onglet Candidatures.</p>
+      <div class="toolbar">
+        <input id="liked-search" type="search" placeholder="Rechercher un poste ou une entreprise…">
+        <select id="liked-filter" title="Filtrer">
+          <option value="all">Toutes</option>
+          <option value="ready">Documents prêts</option>
+          <option value="waiting">En cours de rédaction</option>
+          <option value="error">En erreur</option>
+          <option value="trash">🗑 Corbeille</option>
+        </select>
+        <select id="liked-sort" title="Trier">
+          <option value="swiped">Retenues récemment</option>
+          <option value="published">Publiées récemment</option>
+          <option value="company">Entreprise (A → Z)</option>
+        </select>
+        <button class="btn ghost hidden" id="btn-retry-errors">↻ Relancer les erreurs</button>
+      </div>
+      <div class="selection-bar">
+        <label class="checks"><input type="checkbox" id="liked-select-all"> Tout sélectionner</label>
+        <span class="muted small" id="liked-count"></span>
+        <span class="spacer"></span>
+        <button class="btn ghost danger hidden" id="btn-remove-selected">Retirer la sélection</button>
+        <button class="btn ghost hidden" id="btn-restore-selected">Restaurer la sélection</button>
+        <button class="btn ghost danger hidden" id="btn-purge-selected">Supprimer définitivement</button>
+      </div>
+      <p id="generation-paused" class="err small hidden"></p>
       <div id="liked-list" class="list"></div>
+    </section>
+
+    <!-- CANDIDATURES -->
+    <section id="tab-tracking" class="tab">
+      <div class="panel-head">
+        <div>
+          <h2>Candidatures</h2>
+          <p class="muted">Le suivi de tes candidatures envoyées. Clique sur une candidature pour mettre à jour son étape.</p>
+        </div>
+        <a class="btn" href="/api/tracking/export.csv" title="Tableau de toutes tes candidatures, ouvrable dans Excel">⬇ Exporter (CSV)</a>
+      </div>
+      <div id="tracking-stats" class="stats-grid"></div>
+      <div id="tracking-stages" class="stage-chips"></div>
+      <div id="tracking-list" class="list"></div>
+    </section>
+
+    <!-- AGENDA -->
+    <section id="tab-agenda" class="tab">
+      <div class="panel-head">
+        <h2>Agenda des entretiens</h2>
+        <button class="btn primary" id="btn-new-interview">+ Nouvel entretien</button>
+      </div>
+      <div class="agenda">
+        <div class="calendar panel">
+          <div class="cal-head">
+            <button class="btn ghost" id="cal-prev" title="Mois précédent">‹</button>
+            <h3 id="cal-title"></h3>
+            <button class="btn ghost" id="cal-next" title="Mois suivant">›</button>
+            <button class="btn ghost" id="cal-today">Aujourd'hui</button>
+          </div>
+          <div class="cal-grid" id="cal-grid"></div>
+        </div>
+        <aside class="agenda-side">
+          <div class="panel" id="agenda-todo-panel">
+            <h3>À compléter</h3>
+            <p class="muted small">Entretiens passés : comment ça s'est passé ?</p>
+            <div id="agenda-todo" class="mini-list"></div>
+          </div>
+          <div class="panel">
+            <h3>À venir</h3>
+            <div id="agenda-upcoming" class="mini-list"></div>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <!-- PROFIL -->
@@ -183,6 +256,14 @@
           <span id="claude-test-msg" class="muted"></span>
         </div>
 
+        <div class="panel">
+          <h3>Suivi des candidatures</h3>
+          <div class="grid2">
+            <label>Conseiller une relance après (jours sans nouvelle)<input name="followup_days" type="number" min="1" max="90"></label>
+            <label>Proposer « Sans réponse » après (jours depuis l'envoi)<input name="no_response_days" type="number" min="1" max="180"></label>
+          </div>
+        </div>
+
         <div class="save-line sticky"><button class="btn primary" type="submit">Enregistrer les réglages</button><span class="saved muted"></span></div>
       </form>
     </section>
@@ -208,12 +289,50 @@
       </header>
       <div class="modal-actions" id="detail-actions"></div>
       <nav class="subtabs" id="detail-tabs">
+        <button data-pane="tracking">Suivi</button>
         <button data-pane="cv" class="active">CV adapté</button>
         <button data-pane="letter">Lettre adaptée</button>
         <button data-pane="notes">Notes de Claude</button>
         <button data-pane="offer">L'offre</button>
       </nav>
       <div class="modal-body" id="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="iv-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="iv-title">
+    <div class="modal-box narrow">
+      <header class="modal-head">
+        <h2 id="iv-title">Entretien</h2>
+        <button class="btn ghost" id="iv-close" title="Fermer (Échap)">✕</button>
+      </header>
+      <form id="iv-form" class="modal-body">
+        <div class="grid2">
+          <label>Candidature liée<select name="offer_id" id="iv-offer"></select></label>
+          <label>Intitulé <span class="muted small">(si aucune candidature)</span><input name="title" placeholder="Ex. Appel découverte"></label>
+          <label>Date<input name="date" type="date" required></label>
+          <label>Heure<input name="time" type="time" required value="10:00"></label>
+          <label>Durée (minutes)<input name="duration_min" type="number" min="5" step="5" value="60"></label>
+          <label>Type<select name="kind" id="iv-kind"></select></label>
+          <label>Lieu ou lien visio<input name="location"></label>
+          <label>Interlocuteurs<input name="people" placeholder="Nom, fonction"></label>
+        </div>
+        <label>Notes<textarea name="notes" rows="3" placeholder="À préparer, ressenti après l'entretien…"></textarea></label>
+        <label>Résultat<select name="outcome" id="iv-outcome"></select></label>
+        <div class="item-actions">
+          <button class="btn primary" type="submit">Enregistrer</button>
+          <span class="spacer"></span>
+          <button class="btn ghost danger hidden" type="button" id="iv-delete">Supprimer</button>
+        </div>
+        <div id="iv-ai" class="hidden">
+          <hr>
+          <div class="item-actions">
+            <button class="btn" type="button" id="iv-prep">🧠 Préparer l'entretien avec Claude</button>
+            <button class="btn" type="button" id="iv-thanks">✉ E-mail de remerciement</button>
+            <span class="muted small" id="iv-ai-msg"></span>
+          </div>
+          <div id="iv-texts"></div>
+        </div>
+      </form>
     </div>
   </div>
 

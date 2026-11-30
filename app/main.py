@@ -5,11 +5,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import claude_cli, collector, config, db, docx_tools, profile, scheduler, tailor
+from . import claude_cli, collector, config, db, docx_tools, profile, scheduler, tailor, tracking
 from .settings import CONTRACTS, get_settings, update_settings
 from .sources import SOURCES
 
@@ -28,6 +28,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="JobSwipe", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def no_stale_cache(request, call_next):
+    """Le navigateur revalide toujours la page et ses scripts : une mise à jour est visible au rechargement."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 # --- Statut ------------------------------------------------------------------
 
 @app.get("/api/status")
@@ -36,9 +45,18 @@ def status():
         counts = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM offers GROUP BY status")}
         apps = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM applications GROUP BY status")}
         last = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    with db.get_conn() as conn:
+        to_apply = conn.execute("SELECT COUNT(*) FROM offers o JOIN applications a ON a.offer_id = o.id "
+                                "WHERE o.status = 'liked' AND a.stage = 'to_apply'").fetchone()[0]
+    tracked = tracking.list_tracked()
     return {
         "offers": counts,
         "applications": apps,
+        "to_apply": to_apply,
+        "tracked": len(tracked),
+        "followups_due": sum(t["followup_due"] for t in tracked),
+        "agenda": tracking.agenda_summary(),
+        "generation_paused_until": tailor.paused_until(),
         "collecting": collector.is_running(),
         "last_run": dict(last) if last else None,
         "next_run": scheduler.next_run(),
@@ -78,7 +96,9 @@ def swipe(offer_id: int, body: Swipe):
 def undo():
     with db.get_conn() as conn:
         row = conn.execute(
-            "SELECT id FROM offers WHERE status != 'new' AND swiped_at IS NOT NULL ORDER BY swiped_at DESC, id DESC LIMIT 1"
+            "SELECT o.id FROM offers o LEFT JOIN applications a ON a.offer_id = o.id "
+            "WHERE o.status IN ('liked', 'rejected') AND o.swiped_at IS NOT NULL "
+            "AND COALESCE(a.stage, 'to_apply') = 'to_apply' ORDER BY o.swiped_at DESC, o.id DESC LIMIT 1"
         ).fetchone()
         if not row:
             raise HTTPException(404, "Rien à annuler")
@@ -90,13 +110,14 @@ def undo():
 # --- Candidatures retenues ---------------------------------------------------
 
 @app.get("/api/applications")
-def applications():
+def applications(trash: bool = False):
+    where = ("o.status = 'removed'" if trash
+             else "o.status = 'liked' AND COALESCE(a.stage, 'to_apply') = 'to_apply'")
     with db.get_conn() as conn:
         items = db.rows(conn.execute(
             "SELECT o.id, o.title, o.company, o.location, o.contract, o.salary, o.url, o.source, o.swiped_at, "
-            "a.status, a.notes, a.error, a.files, a.sent, a.updated_at "
-            "FROM offers o LEFT JOIN applications a ON a.offer_id = o.id "
-            "WHERE o.status = 'liked' ORDER BY o.swiped_at DESC"))
+            "o.published_at, a.status, a.notes, a.error, a.files, a.sent, a.updated_at "
+            f"FROM offers o LEFT JOIN applications a ON a.offer_id = o.id WHERE {where} ORDER BY o.swiped_at DESC"))
     for it in items:
         it["files"] = list(json.loads(it["files"] or "{}").keys())
         it["status"] = it["status"] or "none"
@@ -124,6 +145,7 @@ def application_detail(offer_id: int):
         "offer": dict(offer),
         "application": {**dict(app_row), "files": list(files)} if app_row else None,
         "documents": docs,
+        "tracking": tracking.tracking_detail(offer_id),
     }
 
 
@@ -139,9 +161,144 @@ class Sent(BaseModel):
 
 @app.post("/api/applications/{offer_id}/sent")
 def mark_sent(offer_id: int, body: Sent):
-    with db.get_conn() as conn:
-        conn.execute("UPDATE applications SET sent = ? WHERE offer_id = ?", (int(body.sent), offer_id))
+    tracking.set_stage(offer_id, "sent" if body.sent else "to_apply")
     return {"ok": True}
+
+
+# --- Retirer / corbeille -----------------------------------------------------
+
+class Ids(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/applications/remove")
+def remove_offers(body: Ids):
+    return {"removed": tracking.remove(body.ids)}
+
+
+@app.post("/api/applications/restore")
+def restore_offers(body: Ids):
+    return {"restored": tracking.restore(body.ids)}
+
+
+@app.post("/api/applications/purge")
+def purge_offers(body: Ids):
+    return {"purged": tracking.purge(body.ids)}
+
+
+@app.post("/api/applications/retry-errors")
+def retry_errors():
+    return {"retried": tailor.retry_errors()}
+
+
+# --- Suivi des candidatures --------------------------------------------------
+
+@app.get("/api/tracking")
+def tracking_list():
+    items = tracking.list_tracked()
+    return {"items": items, "stats": tracking.stats(items), "stages": tracking.STAGES,
+            "channels": tracking.CHANNELS}
+
+
+@app.get("/api/tracking/export.csv")
+def tracking_export():
+    return Response(tracking.export_csv(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="candidatures.csv"'})
+
+
+class StageChange(BaseModel):
+    stage: str
+    date: str | None = None
+    note: str = ""
+
+
+@app.post("/api/tracking/{offer_id}/stage")
+def change_stage(offer_id: int, body: StageChange):
+    try:
+        tracking.set_stage(offer_id, body.stage, body.date, body.note)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return tracking.tracking_detail(offer_id)
+
+
+@app.put("/api/tracking/{offer_id}")
+def edit_tracking(offer_id: int, data: dict):
+    return tracking.update_tracking(offer_id, data)
+
+
+class EventIn(BaseModel):
+    text: str
+    date: str | None = None
+
+
+@app.post("/api/tracking/{offer_id}/events")
+def new_event(offer_id: int, body: EventIn):
+    if not body.text.strip():
+        raise HTTPException(400, "Texte vide")
+    at = f"{body.date}T12:00:00" if body.date and len(body.date) == 10 else None
+    tracking.add_event(offer_id, body.text, "note", at)
+    return tracking.tracking_detail(offer_id)
+
+
+@app.delete("/api/tracking/events/{event_id}")
+def remove_event(event_id: int):
+    tracking.delete_event(event_id)
+    return {"ok": True}
+
+
+def _claude_text(fn, *args):
+    try:
+        return {"ok": True, "text": fn(*args)}
+    except (ValueError, claude_cli.ClaudeError) as e:
+        return {"ok": False, "message": str(e)}
+
+
+@app.post("/api/tracking/{offer_id}/followup")
+def followup_draft(offer_id: int):
+    return _claude_text(tracking.draft_followup, offer_id)
+
+
+# --- Entretiens --------------------------------------------------------------
+
+@app.get("/api/interviews")
+def interviews(start: str | None = None, end: str | None = None):
+    return {"items": tracking.list_interviews(start, end), "kinds": tracking.INTERVIEW_KINDS,
+            "outcomes": tracking.OUTCOMES, **tracking.agenda_summary()}
+
+
+@app.post("/api/interviews")
+def interview_create(data: dict):
+    try:
+        return tracking.create_interview(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/interviews/{iid}")
+def interview_update(iid: int, data: dict):
+    try:
+        it = tracking.update_interview(iid, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not it:
+        raise HTTPException(404)
+    return it
+
+
+@app.delete("/api/interviews/{iid}")
+def interview_delete(iid: int):
+    tracking.delete_interview(iid)
+    return {"ok": True}
+
+
+@app.post("/api/interviews/{iid}/prep")
+def interview_prep(iid: int):
+    return _claude_text(tracking.draft_prep, iid)
+
+
+@app.post("/api/interviews/{iid}/thanks")
+def interview_thanks(iid: int):
+    return _claude_text(tracking.draft_thanks, iid)
 
 
 @app.get("/api/applications/{offer_id}/file/{kind}")

@@ -30,6 +30,9 @@ DEFAULTS: dict = {
     "claude_command": "claude",
     "claude_model": "",
     "letter_mode": "targeted",   # minimal | targeted | free
+    # Suivi des candidatures
+    "followup_days": 10,        # relance conseillée après N jours sans nouvelle
+    "no_response_days": 30,     # proposer « Sans réponse » après N jours
     # Profil (texte libre)
     "profile_extra": "",
     "cv_filename": "",
