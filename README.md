@@ -63,6 +63,21 @@ Sites écartés :
 
 Pour ajouter une source, crée une classe `JobSource` dans `app/sources/` et ajoute-la à `SOURCES`.
 
+## Entreprises suivies
+
+Dans **Réglages → Entreprises suivies**, colle le lien du site carrière d'une entreprise, clique sur « Analyser », puis sur « Ajouter ». Ses offres arrivent dans Découvrir à chaque collecte, filtrées par tes mots-clés, ton lieu (rayon en km) et l'ancienneté.
+
+| Type de site | Fonctionnement |
+|---|---|
+| Workday, SmartRecruiters, Greenhouse, Lever | données publiques du logiciel de recrutement (le plus fiable) |
+| Page avec données structurées (JobPosting) | lecture directe de la page |
+| Page « maison » | lue par Claude, **avec ton accord demandé à chaque collecte** |
+| Site bloqué pour les programmes automatiques | jamais contourné : l'entreprise est cherchée sur les autres sources, et une mention l'indique |
+
+Astuce : ouvre une offre sur le site de l'entreprise. Si son adresse contient `myworkdayjobs`, `smartrecruiters`, `greenhouse` ou `lever`, colle ce lien-là.
+
+La première collecte d'un gros site (Workday) peut prendre quelques minutes, car elle lit chaque fiche au rythme imposé par le site. Les suivantes ne lisent que les nouvelles offres.
+
 ## Suivre ses candidatures
 
 - **Retenues**, les offres à envoyer :

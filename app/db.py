@@ -97,6 +97,21 @@ CREATE TABLE IF NOT EXISTS interviews (
 );
 CREATE INDEX IF NOT EXISTS idx_interviews_start ON interviews(start);
 
+CREATE TABLE IF NOT EXISTS companies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    kind TEXT NOT NULL,                      -- workday | smartrecruiters | greenhouse | lever | jsonld | claude | blocked
+    config TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_status TEXT NOT NULL DEFAULT '',
+    last_message TEXT NOT NULL DEFAULT '',
+    last_count INTEGER NOT NULL DEFAULT 0,
+    last_checked TEXT NOT NULL DEFAULT '',
+    claude_pending INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     trigger TEXT NOT NULL,
@@ -146,6 +161,9 @@ def get_conn():
 
 # Colonnes ajoutées après la première version : créées au démarrage si elles manquent.
 MIGRATIONS = {
+    "offers": {
+        "origin": "TEXT NOT NULL DEFAULT ''",   # offres ajoutées à la main : LinkedIn, cooptation…
+    },
     "applications": {
         "stage": "TEXT NOT NULL DEFAULT 'to_apply'",
         "sent_at": "TEXT NOT NULL DEFAULT ''",

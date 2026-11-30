@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import db
+from . import companies, db
 from .settings import get_settings
 from .sources import SOURCES, JobSource, Offer, SearchContext
 from .sources.base import make_client, strip_accents
@@ -157,6 +157,9 @@ def process_source(source: JobSource, settings: dict, ctx: SearchContext, client
             else:
                 fresh[fp] = o
 
+    if hasattr(source, "prefilter"):   # tri rapide avant de lire les fiches détaillées
+        fresh = {fp: o for fp, o in fresh.items() if source.prefilter(o, ctx, settings)}
+
     if source.needs_details:
         for i, (fp, o) in enumerate(list(fresh.items())):
             if i >= MAX_DETAILS_PER_SOURCE:
@@ -168,6 +171,8 @@ def process_source(source: JobSource, settings: dict, ctx: SearchContext, client
                 log.warning("Détail %s %s : %s", source.name, o.source_id, e)
 
     kept = [(fp, o) for fp, o in fresh.items() if keep_offer(o, settings, check_keywords=source.filter_keywords)]
+    if hasattr(source, "keep_location"):
+        kept = [(fp, o) for fp, o in kept if source.keep_location(o, ctx)]
     stats["kept"] = len(kept)
     with db.get_conn() as conn:
         for fp, o in kept:
@@ -208,6 +213,7 @@ def run_collection(trigger: str = "manual") -> dict:
                 except Exception as e:
                     log.exception("Source %s", source.name)
                     results.append({"source": source.name, "fetched": 0, "kept": 0, "new": 0, "error": str(e)})
+            results += companies.collect(settings, ctx, client, process_source, keyword_sources(settings))
 
         with db.get_conn() as conn:
             for r in results:
@@ -220,6 +226,30 @@ def run_collection(trigger: str = "manual") -> dict:
         return {"status": "ok", "new": total, "sources": results}
     finally:
         _lock.release()
+
+
+def keyword_sources(settings: dict) -> list[JobSource]:
+    """Sources actives interrogeables par mot-clé (pour chercher une entreprise au site bloqué)."""
+    return [s for s in SOURCES if s.keyword_based and settings["sources_enabled"].get(s.name, True)
+            and s.is_configured(settings)]
+
+
+def run_companies(ids: list[int], allow_claude: bool = False, trigger: str = "sites carrière (Claude)") -> dict:
+    """Collecte de quelques entreprises seulement (ex. sites lus par Claude après accord)."""
+    settings = get_settings()
+    with db.get_conn() as conn:
+        run_id = conn.execute("INSERT INTO runs(trigger, started_at) VALUES(?, ?)", (trigger, db.now())).lastrowid
+    with make_client() as client:
+        ctx = resolve_location(settings, client)
+        results = companies.collect(settings, ctx, client, process_source, keyword_sources(settings),
+                                    only_ids=set(ids), allow_claude=allow_claude)
+    with db.get_conn() as conn:
+        for r in results:
+            conn.execute("INSERT INTO run_sources(run_id, source, fetched, kept, new, error) VALUES(?,?,?,?,?,?)",
+                         (run_id, r["source"], r["fetched"], r["kept"], r["new"], r["error"]))
+    total = sum(r["new"] for r in results)
+    _finish(run_id, f"{total} nouvelle(s) offre(s)")
+    return {"status": "ok", "new": total, "sources": results}
 
 
 def _finish(run_id: int, message: str) -> None:

@@ -178,7 +178,7 @@ def list_tracked() -> list[dict]:
     settings = get_settings()
     with db.get_conn() as conn:
         items = db.rows(conn.execute(
-            "SELECT o.id, o.title, o.company, o.location, o.contract, o.url, o.source, "
+            "SELECT o.id, o.title, o.company, o.location, o.contract, o.url, o.source, o.origin, "
             "a.stage, a.sent_at, a.channel, a.stage_changed_at, a.contact_name, "
             "(SELECT MAX(at) FROM application_events e WHERE e.offer_id = o.id) AS last_event, "
             "(SELECT MIN(start) FROM interviews i WHERE i.offer_id = o.id AND i.start >= ?) AS next_interview "
@@ -230,6 +230,14 @@ def stats(items: list[dict] | None = None, now: datetime | None = None) -> dict:
     }
 
 
+def source_label(source: str, origin: str = "") -> str:
+    if source == "manual":
+        return "Ajout manuel" + (f" · {origin}" if origin else "")
+    if source.startswith("site:"):
+        return f"Site carrière · {source[5:]}"
+    return source
+
+
 def export_csv() -> str:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
@@ -241,7 +249,7 @@ def export_csv() -> str:
                      conn.execute("SELECT start FROM interviews WHERE offer_id = ? ORDER BY start", (it["id"],))]
             w.writerow([it["sent_at"], it["company"], it["title"], it["location"], it["contract"], it["url"],
                         CHANNELS.get(it["channel"], it["channel"]), STAGES.get(it["stage"], it["stage"]),
-                        it["contact_name"], ", ".join(dates), it["source"]])
+                        it["contact_name"], ", ".join(dates), source_label(it["source"], it.get("origin", ""))])
     return "﻿" + buf.getvalue()   # BOM : accents corrects à l'ouverture dans Excel
 
 

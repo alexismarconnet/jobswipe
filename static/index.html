@@ -51,6 +51,7 @@
       <p class="muted">Pour chaque offre retenue, Claude prépare un CV et une lettre adaptés. Une fois ta candidature envoyée,
         clique sur « Marquer comme envoyée » : elle passe dans l'onglet Candidatures.</p>
       <div class="toolbar">
+        <button class="btn primary" type="button" data-add-offer="liked">+ Ajouter une offre</button>
         <input id="liked-search" type="search" placeholder="Rechercher un poste ou une entreprise…">
         <select id="liked-filter" title="Filtrer">
           <option value="all">Toutes</option>
@@ -85,7 +86,10 @@
           <h2>Candidatures</h2>
           <p class="muted">Le suivi de tes candidatures envoyées. Clique sur une candidature pour mettre à jour son étape.</p>
         </div>
-        <a class="btn" href="/api/tracking/export.csv" title="Tableau de toutes tes candidatures, ouvrable dans Excel">⬇ Exporter (CSV)</a>
+        <div class="badges">
+          <button class="btn primary" type="button" data-add-offer="sent">+ Ajouter une candidature</button>
+          <a class="btn" href="/api/tracking/export.csv" title="Tableau de toutes tes candidatures, ouvrable dans Excel">⬇ Exporter (CSV)</a>
+        </div>
       </div>
       <div id="tracking-stats" class="stats-grid"></div>
       <div id="tracking-stages" class="stage-chips"></div>
@@ -266,6 +270,21 @@
 
         <div class="save-line sticky"><button class="btn primary" type="submit">Enregistrer les réglages</button><span class="saved muted"></span></div>
       </form>
+
+      <div class="panel" id="companies-panel">
+        <h3>Entreprises suivies</h3>
+        <p class="muted small">Colle le lien du site carrière d'une entreprise : ses offres arriveront dans « Découvrir » à chaque collecte,
+          filtrées par tes mots-clés et ton lieu. Astuce : ouvre une offre sur leur site ; si l'adresse contient
+          <code>myworkdayjobs</code>, <code>smartrecruiters</code>, <code>greenhouse</code> ou <code>lever</code>, colle ce lien-là.</p>
+        <div class="company-add">
+          <input id="company-name" placeholder="Nom de l'entreprise (ex. Thales)">
+          <input id="company-url" placeholder="Lien du site carrière (https://…)">
+          <button type="button" class="btn" id="company-analyze">Analyser</button>
+          <button type="button" class="btn primary hidden" id="company-add">Ajouter</button>
+        </div>
+        <p id="company-analysis" class="small hidden"></p>
+        <div id="companies-list" class="list"></div>
+      </div>
     </section>
 
     <!-- JOURNAL -->
@@ -296,6 +315,52 @@
         <button data-pane="offer">L'offre</button>
       </nav>
       <div class="modal-body" id="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="manual-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="manual-title">
+    <div class="modal-box narrow">
+      <header class="modal-head">
+        <h2 id="manual-title">Ajouter une offre</h2>
+        <button class="btn ghost" id="manual-close" title="Fermer (Échap)">✕</button>
+      </header>
+      <form id="manual-form" class="modal-body">
+        <p class="muted small">Pour une offre trouvée en dehors de JobSwipe : LinkedIn, candidature spontanée, cooptation…</p>
+        <div class="grid2">
+          <label>Intitulé du poste *<input name="title" required></label>
+          <label>Entreprise *<input name="company" required></label>
+          <label>Lieu<input name="location" placeholder="Ex. Lyon"></label>
+          <label>Type de contrat
+            <select name="contract">
+              <option value="">—</option><option>CDI</option><option>CDD</option><option>Intérim</option>
+              <option>Freelance</option><option>Stage</option><option>Alternance</option><option value="Autre">Autre</option>
+            </select></label>
+          <label>Salaire<input name="salary" placeholder="Ex. 45 k€ / an"></label>
+          <label>Origine<input name="origin" placeholder="LinkedIn, candidature spontanée, cooptation…"></label>
+        </div>
+        <label>Lien de l'offre<input name="url" type="url" placeholder="https://…"></label>
+        <label>Description <span class="muted small">(colle le texte de l'annonce : Claude s'en sert pour adapter ton CV et ta lettre)</span>
+          <textarea name="description" rows="7"></textarea></label>
+
+        <div id="manual-sent-fields" class="panel tight hidden">
+          <div class="grid3">
+            <label>Date d'envoi<input name="sent_at" type="date"></label>
+            <label>Canal<select name="channel">
+              <option value="site">Site de l'offre</option><option value="email">E-mail</option>
+              <option value="linkedin">LinkedIn</option><option value="other">Autre</option></select></label>
+            <label>Contact<input name="contact_name" placeholder="Nom, fonction"></label>
+          </div>
+        </div>
+        <label class="checks" id="manual-generate-line"><input type="checkbox" name="generate" checked> Générer un CV et une lettre adaptés avec Claude</label>
+        <p id="manual-error" class="err small hidden"></p>
+        <div class="item-actions" id="manual-create-actions">
+          <button class="btn primary" type="button" data-dest="liked">Ajouter aux Retenues</button>
+          <button class="btn" type="button" data-dest="sent">J'ai déjà postulé</button>
+        </div>
+        <div class="item-actions hidden" id="manual-edit-actions">
+          <button class="btn primary" type="submit">Enregistrer les modifications</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -333,6 +398,23 @@
           <div id="iv-texts"></div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="claude-sites-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="claude-sites-title">
+    <div class="modal-box narrow">
+      <header class="modal-head">
+        <h2 id="claude-sites-title">Lire ces sites carrière avec Claude ?</h2>
+      </header>
+      <div class="modal-body">
+        <p class="muted small">Ces sites n'utilisent pas de logiciel de recrutement reconnu : Claude doit lire leur page pour en extraire
+          les offres (un appel Claude par site, sur ton abonnement). Coche ceux à lire pour cette collecte.</p>
+        <div id="claude-sites-list" class="checks column"></div>
+        <div class="item-actions">
+          <button class="btn primary" id="claude-sites-run">Analyser la sélection</button>
+          <button class="btn ghost" id="claude-sites-skip">Pas cette fois</button>
+        </div>
+      </div>
     </div>
   </div>
 

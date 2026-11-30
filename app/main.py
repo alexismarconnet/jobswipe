@@ -1,6 +1,7 @@
 """Serveur web local de JobSwipe."""
 import json
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import claude_cli, collector, config, db, docx_tools, profile, scheduler, tailor, tracking
+from . import claude_cli, collector, companies, config, db, docx_tools, manual, profile, scheduler, tailor, tracking
 from .settings import CONTRACTS, get_settings, update_settings
 from .sources import SOURCES
 
@@ -57,6 +58,7 @@ def status():
         "followups_due": sum(t["followup_due"] for t in tracked),
         "agenda": tracking.agenda_summary(),
         "generation_paused_until": tailor.paused_until(),
+        "claude_sites_pending": companies.pending_claude(),
         "collecting": collector.is_running(),
         "last_run": dict(last) if last else None,
         "next_run": scheduler.next_run(),
@@ -368,6 +370,103 @@ def email_test():
     except OSError as e:
         return {"ok": False, "message": f"Serveur injoignable : {e}"}
     return {"ok": True, "message": f"Connecté. {n} e-mail(s) sur les {s['email_days']} derniers jours dans « {folder} »."}
+
+
+# --- Offres ajoutées à la main ---------------------------------------------
+
+@app.post("/api/offers/manual")
+def manual_create(data: dict):
+    try:
+        oid = manual.create_manual_offer(data)
+    except manual.DuplicateOffer as e:
+        raise HTTPException(409, detail={"message": "Cette offre existe déjà dans JobSwipe.", "offer_id": e.offer_id})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "offer_id": oid}
+
+
+@app.put("/api/offers/{offer_id}/manual")
+def manual_update(offer_id: int, data: dict):
+    try:
+        manual.update_manual_offer(offer_id, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    return {"ok": True}
+
+
+# --- Entreprises suivies --------------------------------------------------
+
+class CompanyIn(BaseModel):
+    name: str = ""
+    url: str
+
+
+@app.get("/api/companies")
+def companies_list():
+    return companies.list_companies()
+
+
+@app.post("/api/companies/analyze")
+def companies_analyze(body: CompanyIn):
+    try:
+        return {"ok": True, **companies.analyze(body.url)}
+    except Exception as e:
+        return {"ok": False, "message": str(e)}
+
+
+@app.post("/api/companies")
+def companies_create(body: CompanyIn):
+    try:
+        return companies.create(body.name, body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"Analyse impossible : {e}")
+
+
+@app.put("/api/companies/{company_id}")
+def companies_update(company_id: int, data: dict):
+    c = companies.update(company_id, data)
+    if not c:
+        raise HTTPException(404)
+    return c
+
+
+@app.delete("/api/companies/{company_id}")
+def companies_delete(company_id: int):
+    companies.delete(company_id)
+    return {"ok": True}
+
+
+class CompanyIds(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/companies/claude-run")
+def companies_claude_run(body: CompanyIds):
+    return {"started": companies.run_claude_in_background(body.ids)}
+
+
+@app.post("/api/companies/claude-skip")
+def companies_claude_skip(body: CompanyIds):
+    companies.skip_claude(body.ids)
+    return {"ok": True}
+
+
+@app.post("/api/companies/{company_id}/collect")
+def companies_collect_one(company_id: int):
+    c = companies.get(company_id)
+    if not c:
+        raise HTTPException(404)
+    if c["kind"] == "claude":
+        return {"started": companies.run_claude_in_background([company_id])}
+    threading.Thread(target=collector.run_companies, args=([company_id],),
+                     kwargs={"trigger": f"site carrière · {c['name']}"}, daemon=True).start()
+    return {"started": True}
 
 
 # --- Collecte ----------------------------------------------------------------

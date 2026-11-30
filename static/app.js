@@ -67,6 +67,14 @@ const SOURCE_LABELS = {
   service_public: "Choisir le service public", email: "Alerte e-mail",
 };
 
+/** Libellé lisible d'une source (« site:Thales » -> « Site carrière · Thales »). */
+function sourceLabel(name, origin = "") {
+  if (!name) return "";
+  if (name.startsWith("site:")) return `Site carrière · ${name.slice(5)}`;
+  if (name === "manual") return `Ajout manuel${origin ? ` · ${origin}` : ""}`;
+  return SOURCE_LABELS[name] || name;
+}
+
 // ---------- Onglets ----------
 const loaders = {};
 function showTab(name) {
@@ -90,6 +98,7 @@ async function refreshStatus() {
     const nxt = s.agenda && s.agenda.next;
     $("#next-interview").classList.toggle("hidden", !nxt);
     if (nxt) $("#next-interview").textContent = `📅 ${nxt.offer_company || nxt.title || "Entretien"} · ${fmtDate(nxt.start)} ${fmtTime(nxt.start)}`;
+    showClaudeSites(s.claude_sites_pending || []);
     const paused = $("#generation-paused");
     paused.classList.toggle("hidden", !s.generation_paused_until);
     if (s.generation_paused_until) paused.textContent = `⏸ Claude est temporairement indisponible (limite d'usage). La rédaction reprendra automatiquement vers ${new Date(s.generation_paused_until * 1000).toLocaleTimeString("fr-FR", { timeStyle: "short" })}.`;
@@ -128,7 +137,7 @@ async function loadDeck() {
 
 function offerCard(o) {
   const tags = [o.location && `📍 ${o.location}`, o.contract && `📄 ${o.contract}`, o.salary && `💶 ${o.salary}`].filter(Boolean);
-  const sources = [SOURCE_LABELS[o.source] || o.source, ...(o.other_sources ? o.other_sources.split(",").map(s => SOURCE_LABELS[s] || s) : [])];
+  const sources = [sourceLabel(o.source), ...(o.other_sources ? o.other_sources.split(",").map(s => sourceLabel(s)) : [])];
   return h("div", { class: "card", "data-id": o.id },
     h("div", { class: "stamp yes" }, "OUI"),
     h("div", { class: "stamp no" }, "NON"),
@@ -426,7 +435,7 @@ function renderDetail() {
   const { offer: o, application: a, documents: docs, tracking: t } = detailState.data;
   const status = a ? a.status : "none";
   const stage = t.stage || "to_apply";
-  $("#detail-source").textContent = [SOURCE_LABELS[o.source] || o.source, o.published_at && `publiée ${daysAgo(o.published_at)}`].filter(Boolean).join(" · ");
+  $("#detail-source").textContent = [sourceLabel(o.source, o.origin), o.published_at && `publiée ${daysAgo(o.published_at)}`].filter(Boolean).join(" · ");
   $("#detail-title").textContent = o.title;
   $("#detail-company").textContent = o.company || "Entreprise non précisée";
   $("#detail-tags").replaceChildren(...[o.location && `📍 ${o.location}`, o.contract && `📄 ${o.contract}`, o.salary && `💶 ${o.salary}`]
@@ -440,6 +449,7 @@ function renderDetail() {
       ? h("button", { class: "btn primary", onclick: () => { detailState.pane = "tracking"; renderDetail(); } }, "✉ Marquer comme envoyée") : "",
     ...files.map(k => h("a", { class: "btn", href: `/api/applications/${o.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
     o.url ? h("a", { class: "btn ghost", href: o.url, target: "_blank", rel: "noopener noreferrer" }, "Offre d'origine ↗") : "",
+    o.source === "manual" ? h("button", { class: "btn ghost", onclick: () => openManual("edit", o) }, "✎ Modifier l'offre") : "",
     ["ready", "error", "none"].includes(status)
       ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${o.id}/regenerate`, { method: "POST" }); openDetail(o.id); } }, "↻ Régénérer")
       : "",
@@ -711,6 +721,102 @@ $("#cal-today").addEventListener("click", () => { const n = new Date(); agendaSt
 $("#btn-new-interview").addEventListener("click", () => openInterview(null, {}));
 loaders.agenda = loadAgenda;
 
+// ---------- Ajout manuel d'une offre ----------
+const manualState = { mode: "create", editId: null, dest: "liked" };
+
+function openManual(mode, offer = {}, dest = "liked") {
+  const f = $("#manual-form");
+  f.reset();
+  manualState.mode = mode;
+  manualState.editId = mode === "edit" ? offer.id : null;
+  for (const k of ["title", "company", "location", "contract", "salary", "url", "description", "origin"]) {
+    f[k].value = offer[k] || "";
+  }
+  if (offer.contract && ![...f.contract.options].some(o => o.value === offer.contract)) f.contract.value = "Autre";
+  f.sent_at.value = todayIso();
+  $("#manual-title").textContent = mode === "edit" ? "Modifier l'offre" : dest === "sent" ? "Ajouter une candidature déjà envoyée" : "Ajouter une offre";
+  $("#manual-create-actions").classList.toggle("hidden", mode === "edit");
+  $("#manual-edit-actions").classList.toggle("hidden", mode !== "edit");
+  $("#manual-generate-line").classList.toggle("hidden", mode === "edit");
+  $("#manual-error").classList.add("hidden");
+  setManualDest(dest);
+  $("#manual-modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  f.title.focus();
+}
+
+function setManualDest(dest) {
+  manualState.dest = dest;
+  $("#manual-sent-fields").classList.toggle("hidden", dest !== "sent" || manualState.mode === "edit");
+  $("#manual-form").generate.checked = dest !== "sent";
+  $$("#manual-create-actions button").forEach(b => b.classList.toggle("primary", b.dataset.dest === dest));
+}
+
+function closeManual() {
+  $("#manual-modal").classList.add("hidden");
+  if ($("#detail").classList.contains("hidden")) document.body.style.overflow = "";
+}
+
+function manualData() {
+  const f = $("#manual-form");
+  const data = Object.fromEntries(["title", "company", "location", "contract", "salary", "url", "description", "origin",
+    "sent_at", "channel", "contact_name"].map(k => [k, f[k].value.trim()]));
+  data.generate = f.generate.checked;
+  return data;
+}
+
+async function submitManual(dest) {
+  const f = $("#manual-form");
+  const err = $("#manual-error");
+  err.classList.add("hidden");
+  if (!f.title.value.trim() || !f.company.value.trim()) {
+    err.textContent = "L'intitulé du poste et l'entreprise sont obligatoires.";
+    err.classList.remove("hidden");
+    return;
+  }
+  const isEdit = manualState.mode === "edit";
+  const res = await fetch(isEdit ? `/api/offers/${manualState.editId}/manual` : "/api/offers/manual", {
+    method: isEdit ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...manualData(), destination: dest }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 409) {   // doublon : on propose d'ouvrir l'offre existante
+    err.replaceChildren(body.detail.message, " ",
+      h("button", { type: "button", class: "btn ghost", onclick: () => { closeManual(); openDetail(body.detail.offer_id, "tracking"); } },
+        "Ouvrir l'offre existante"));
+    err.classList.remove("hidden");
+    return;
+  }
+  if (!res.ok) {
+    err.textContent = typeof body.detail === "string" ? body.detail : "Erreur lors de l'enregistrement";
+    err.classList.remove("hidden");
+    return;
+  }
+  closeManual();
+  if (isEdit) {
+    toast("Offre modifiée");
+    openDetail(manualState.editId);
+  } else {
+    toast(dest === "sent" ? "Candidature ajoutée au suivi" : "Offre ajoutée aux Retenues");
+    openDetail(body.offer_id, dest === "sent" ? "tracking" : "cv");
+  }
+  refreshActiveTab();
+  refreshStatus();
+}
+
+$$("[data-add-offer]").forEach(b => b.addEventListener("click", () => openManual("create", {}, b.dataset.addOffer)));
+$$("#manual-create-actions button").forEach(b => b.addEventListener("click", () => {
+  if (manualState.dest !== b.dataset.dest && b.dataset.dest === "sent" && $("#manual-sent-fields").classList.contains("hidden")) {
+    setManualDest("sent");   // premier clic : affiche la date, le canal et le contact
+    return;
+  }
+  submitManual(b.dataset.dest);
+}));
+$("#manual-form").addEventListener("submit", e => { e.preventDefault(); submitManual(manualState.dest); });
+$("#manual-close").addEventListener("click", closeManual);
+$("#manual-modal").addEventListener("click", e => { if (e.target.id === "manual-modal") closeManual(); });
+
 // ---------- Fenêtre d'entretien ----------
 const ivState = { id: null };
 
@@ -813,7 +919,8 @@ $("#iv-close").addEventListener("click", closeInterview);
 $("#iv-modal").addEventListener("click", e => { if (e.target.id === "iv-modal") closeInterview(); });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  if (!$("#iv-modal").classList.contains("hidden")) closeInterview();
+  if (!$("#manual-modal").classList.contains("hidden")) closeManual();
+  else if (!$("#iv-modal").classList.contains("hidden")) closeInterview();
   else if (detailState.id) closeDetail();
 });
 $("#next-interview").addEventListener("click", () => showTab("agenda"));
@@ -1026,7 +1133,101 @@ $("#btn-mail-test").addEventListener("click", async e => {
   msg.textContent = r.ok ? `✓ ${r.message}` : `✗ ${r.message}`;
   e.target.disabled = false;
 });
-loaders.settings = loadSettings;
+loaders.settings = () => { loadSettings(); loadCompanies(); };
+
+// ---------- Entreprises suivies ----------
+const KIND_ICONS = { workday: "✅", smartrecruiters: "✅", greenhouse: "✅", lever: "✅", jsonld: "✅", claude: "🤖", blocked: "⛔" };
+let companyAnalysis = null;
+
+async function loadCompanies() {
+  const items = await api("/api/companies");
+  $("#companies-list").replaceChildren(...(items.length ? items.map(c => h("div", { class: `row company${c.enabled ? "" : " disabled"}` },
+    h("div", { class: "row-head" },
+      h("div", { class: "grow" },
+        h("div", { class: "row-title" }, `${KIND_ICONS[c.kind] || ""} ${c.name}`),
+        h("div", { class: "muted small" }, `${c.kind_label} · `, h("a", { href: c.url, target: "_blank", rel: "noopener noreferrer" }, c.url.replace(/^https?:\/\//, "").slice(0, 60))),
+        c.kind === "blocked" ? h("div", { class: "small warn-text" },
+          "⛔ Site bloqué pour les programmes automatiques : JobSwipe cherche les offres de cette entreprise sur les autres sources. ",
+          "Conseil : crée une alerte e-mail sur leur site, elle sera lue automatiquement.") : null,
+        c.kind === "claude" ? h("div", { class: "small muted" }, "🤖 Lu par Claude : ton accord est demandé à chaque collecte.") : null,
+        c.last_checked ? h("div", { class: `small ${c.last_status === "error" ? "err" : "muted"}` },
+          `Dernière collecte ${fmtDateTime(c.last_checked)} : ${c.last_count} nouvelle(s) offre(s)`,
+          c.last_status === "error" ? ` — ${c.last_message}` : "") : null,
+      ),
+      h("div", { class: "badges" },
+        h("label", { class: "checks", title: "Activer / désactiver" }, h("input", { type: "checkbox", checked: !!c.enabled, onchange: async e => {
+          await api(`/api/companies/${c.id}`, { method: "PUT", json: { enabled: e.target.checked } });
+          loadCompanies();
+        } }), "Active"),
+        h("button", { type: "button", class: "btn ghost", title: "Collecter maintenant", onclick: async () => {
+          await api(`/api/companies/${c.id}/collect`, { method: "POST" });
+          toast(`Collecte de ${c.name} lancée…`);
+          setTimeout(loadCompanies, 8000);
+        } }, "↻"),
+        h("button", { type: "button", class: "btn ghost danger", onclick: async () => {
+          if (!confirm(`Ne plus suivre ${c.name} ? Les offres déjà récupérées restent.`)) return;
+          await api(`/api/companies/${c.id}`, { method: "DELETE" });
+          loadCompanies();
+        } }, "Supprimer"),
+      ),
+    ),
+  )) : [h("p", { class: "muted small" }, "Aucune entreprise suivie.")]));
+}
+
+$("#company-analyze").addEventListener("click", async e => {
+  const url = $("#company-url").value.trim();
+  const out = $("#company-analysis");
+  if (!url) { toast("Colle d'abord le lien du site carrière"); return; }
+  e.target.disabled = true;
+  out.classList.remove("hidden", "err");
+  out.textContent = "Analyse du site…";
+  const r = await api("/api/companies/analyze", { method: "POST", json: { url } });
+  e.target.disabled = false;
+  companyAnalysis = r.ok ? r : null;
+  out.classList.toggle("err", !r.ok);
+  out.textContent = r.ok ? `${KIND_ICONS[r.kind] || ""} ${r.message || ""}${r.kind === "blocked"
+    ? " JobSwipe cherchera quand même cette entreprise sur les autres sources." : ""}` : r.message;
+  $("#company-add").classList.toggle("hidden", !r.ok);
+  if (r.ok && !$("#company-name").value.trim()) $("#company-name").focus();
+});
+$("#company-add").addEventListener("click", async () => {
+  const name = $("#company-name").value.trim();
+  if (!name) { toast("Indique le nom de l'entreprise"); $("#company-name").focus(); return; }
+  try {
+    await api("/api/companies", { method: "POST", json: { name, url: $("#company-url").value.trim() } });
+    toast(`${name} ajoutée aux entreprises suivies`);
+    $("#company-name").value = "";
+    $("#company-url").value = "";
+    $("#company-analysis").classList.add("hidden");
+    $("#company-add").classList.add("hidden");
+    loadCompanies();
+  } catch (err) { toast(err.message); }
+});
+$("#company-url").addEventListener("input", () => $("#company-add").classList.add("hidden"));
+
+// ---------- Accord pour la lecture par Claude ----------
+let claudeSitesShown = "";
+function showClaudeSites(pending) {
+  const key = pending.map(c => c.id).join(",");
+  if (!pending.length || key === claudeSitesShown) return;
+  claudeSitesShown = key;
+  $("#claude-sites-list").replaceChildren(...pending.map(c => h("label", {},
+    h("input", { type: "checkbox", value: c.id, checked: true }), ` ${c.name} `, h("span", { class: "muted small" }, c.url))));
+  $("#claude-sites-modal").classList.remove("hidden");
+}
+async function answerClaudeSites(run) {
+  const boxes = $$("#claude-sites-list input");
+  const chosen = boxes.filter(b => b.checked).map(b => Number(b.value));
+  const skipped = boxes.filter(b => !b.checked || !run).map(b => Number(b.value));
+  if (run && chosen.length) {
+    await api("/api/companies/claude-run", { method: "POST", json: { ids: chosen } });
+    toast("Claude lit les sites sélectionnés… les offres arriveront dans Découvrir.");
+  }
+  if (skipped.length) await api("/api/companies/claude-skip", { method: "POST", json: { ids: run ? skipped : boxes.map(b => Number(b.value)) } });
+  $("#claude-sites-modal").classList.add("hidden");
+}
+$("#claude-sites-run").addEventListener("click", () => answerClaudeSites(true));
+$("#claude-sites-skip").addEventListener("click", () => answerClaudeSites(false));
 
 // ---------- Journal ----------
 async function loadRuns() {
@@ -1038,7 +1239,7 @@ async function loadRuns() {
     r.sources.length ? h("table", { class: "stats" },
       h("tr", {}, h("th", {}, "Source"), h("th", {}, "Récupérées"), h("th", {}, "Après filtres"), h("th", {}, "Nouvelles"), h("th", {}, "Erreur")),
       r.sources.map(s => h("tr", {},
-        h("td", {}, SOURCE_LABELS[s.source] || s.source), h("td", {}, s.fetched), h("td", {}, s.kept), h("td", {}, s.new),
+        h("td", {}, sourceLabel(s.source)), h("td", {}, s.fetched), h("td", {}, s.kept), h("td", {}, s.new),
         h("td", { class: s.error ? "err" : "" }, s.error || "—")))) : null,
   )) : [h("p", { class: "muted" }, "Aucune collecte pour l'instant.")]));
 }
