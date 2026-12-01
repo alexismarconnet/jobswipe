@@ -180,3 +180,18 @@ def test_limit_error_is_readable_and_pauses_queue(tmp_path):
     assert row["status"] == "pending" and "limite" in row["error"]
     assert tailor.paused_until() > 0
     tailor._pause_until = 0.0
+
+
+def test_reject_and_restore_from_list(monkeypatch):
+    oid = add_liked()
+    tracking.set_stage(oid, "sent", "2026-10-01")
+    with client(monkeypatch) as c:
+        it = c.get("/api/tracking").json()["items"][0]
+        assert it["followup_due"] or it["suggest_no_response"]
+        assert c.post(f"/api/tracking/{oid}/stage", json={"stage": "rejected"}).status_code == 200
+        data = c.get("/api/tracking").json()
+        assert data["stats"]["by_stage"]["rejected"] == 1 and data["stats"]["total"] == 1
+        assert not data["items"][0]["followup_due"] and not data["items"][0]["suggest_no_response"]
+        assert c.post(f"/api/tracking/{oid}/stage", json={"stage": "sent"}).status_code == 200
+        assert c.get("/api/tracking").json()["items"][0]["stage"] == "sent"
+    assert [e["text"] for e in tracking.events(oid)][:2] == ["Étape : Envoyée", "Étape : Refusée"]

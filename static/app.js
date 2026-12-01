@@ -614,6 +614,20 @@ $("#detail").addEventListener("click", e => { if (e.target.id === "detail") clos
 // ---------- Candidatures ----------
 const trackingState = { stage: "all" };
 
+async function quickStage(it, stage, msg) {
+  try {
+    await api(`/api/tracking/${it.id}/stage`, { method: "POST", json: { stage } });
+  } catch (e) { toast(e.message); return; }
+  loadTracking();
+  refreshStatus();
+  const previous = it.stage;
+  toastAction(msg, "Annuler", async () => {
+    try { await api(`/api/tracking/${it.id}/stage`, { method: "POST", json: { stage: previous } }); } catch (e) { toast(e.message); }
+    loadTracking();
+    refreshStatus();
+  });
+}
+
 async function loadTracking() {
   const { items, stats } = await api("/api/tracking");
   const st = stats;
@@ -624,19 +638,25 @@ async function loadTracking() {
     statCard(`${st.interview_rate} %`, "décrochent un entretien"),
     statCard(st.followups_due, "relances à faire", st.no_response_suggested ? `${st.no_response_suggested} sans réponse ?` : "", st.followups_due ? "warn" : ""),
   );
-  const chips = [["all", "Toutes", st.total], ["followup", "🔔 À relancer", st.followups_due],
-    ...Object.entries(st.by_stage).filter(([, n]) => n).map(([k, n]) => [k, STAGE_LABELS[k], n])];
+  const nRejected = st.by_stage.rejected || 0;
+  const chips = [["all", "En cours", st.total - nRejected], ["followup", "🔔 À relancer", st.followups_due],
+    ...Object.entries(st.by_stage).filter(([k, n]) => n && k !== "rejected").map(([k, n]) => [k, STAGE_LABELS[k], n]),
+    ["rejected", "✕ Refusées", nRejected]];
   if (!chips.some(([k]) => k === trackingState.stage)) trackingState.stage = "all";
   $("#tracking-stages").replaceChildren(...chips.map(([k, label, n]) => h("button", {
     class: `chip${trackingState.stage === k ? " active" : ""}`,
     onclick: () => { trackingState.stage = k; loadTracking(); },
   }, `${label} `, h("span", { class: "chip-n" }, n))));
 
-  const shown = items.filter(it => trackingState.stage === "all" ? true
+  const shown = items.filter(it => trackingState.stage === "all" ? it.stage !== "rejected"
     : trackingState.stage === "followup" ? it.followup_due || it.suggest_no_response : it.stage === trackingState.stage);
   const list = $("#tracking-list");
   if (!items.length) {
     list.replaceChildren(h("p", { class: "muted" }, "Aucune candidature envoyée pour l'instant. Dans « Retenues », ouvre une offre et clique sur « Marquer comme envoyée »."));
+    return;
+  }
+  if (!shown.length) {
+    list.replaceChildren(h("p", { class: "muted" }, trackingState.stage === "rejected" ? "Aucune candidature refusée." : "Aucune candidature ici."));
     return;
   }
   list.replaceChildren(...shown.map(it => h("div", { class: "row clickable", onclick: () => openDetail(it.id, "tracking") },
@@ -652,7 +672,12 @@ async function loadTracking() {
       h("div", { class: "badges" },
         it.followup_due ? h("span", { class: "badge warn" }, "🔔 À relancer") : null,
         it.suggest_no_response ? h("span", { class: "badge warn" }, "⏳ Sans réponse ?") : null,
-        h("span", { class: `badge stage-${it.stage}` }, STAGE_LABELS[it.stage] || it.stage)),
+        h("span", { class: `badge stage-${it.stage}` }, STAGE_LABELS[it.stage] || it.stage),
+        it.stage === "rejected"
+          ? h("button", { class: "btn tiny", title: "Remettre en « Envoyée »",
+              onclick: e => { e.stopPropagation(); quickStage(it, "sent", "Candidature rétablie"); } }, "↩ Rétablir")
+          : h("button", { class: "btn tiny reject", title: "J'ai reçu un refus",
+              onclick: e => { e.stopPropagation(); quickStage(it, "rejected", "Candidature déplacée dans Refusées"); } }, "✕ Refusé")),
     ),
   )));
 }
