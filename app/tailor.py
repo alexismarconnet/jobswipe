@@ -186,10 +186,11 @@ def _set(offer_id: int, **fields) -> None:
 
 
 def _still_wanted(offer_id: int) -> bool:
-    """Vrai si la candidature existe toujours et que l'offre n'a pas été retirée."""
+    """Vrai si la génération est toujours demandée (pas annulée) et que l'offre n'a pas été retirée."""
     with db.get_conn() as conn:
         return conn.execute("SELECT 1 FROM applications a JOIN offers o ON o.id = a.offer_id "
-                            "WHERE a.offer_id = ? AND o.status = 'liked'", (offer_id,)).fetchone() is not None
+                            "WHERE a.offer_id = ? AND o.status = 'liked' AND a.status IN ('pending', 'running')",
+                            (offer_id,)).fetchone() is not None
 
 
 def paused_until() -> float:
@@ -276,6 +277,28 @@ def enqueue(offer_id: int) -> None:
             (offer_id, db.now(), db.now()),
         )
     _queue.put(offer_id)
+
+
+def enqueue_many(ids: list[int]) -> int:
+    """Lance la rédaction pour les offres retenues choisies (sauf celles déjà en cours)."""
+    if not ids:
+        return 0
+    marks = ",".join("?" * len(ids))
+    with db.get_conn() as conn:
+        todo = [r[0] for r in conn.execute(
+            f"SELECT o.id FROM offers o LEFT JOIN applications a ON a.offer_id = o.id WHERE o.id IN ({marks}) "
+            "AND o.status = 'liked' AND COALESCE(a.status, 'none') NOT IN ('pending', 'running')", ids)]
+    for offer_id in todo:
+        enqueue(offer_id)
+    return len(todo)
+
+
+def cancel_pending(offer_id: int) -> bool:
+    """Annule une rédaction encore en attente (une rédaction déjà commencée va jusqu'au bout)."""
+    with db.get_conn() as conn:
+        cur = conn.execute("UPDATE applications SET status = 'none', error = '', updated_at = ? "
+                           "WHERE offer_id = ? AND status = 'pending'", (db.now(), offer_id))
+        return cur.rowcount > 0
 
 
 def cancel(offer_id: int) -> None:

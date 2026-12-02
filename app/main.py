@@ -89,9 +89,7 @@ def swipe(offer_id: int, body: Swipe):
         cur = conn.execute("UPDATE offers SET status = ?, swiped_at = ? WHERE id = ?", (status, db.now(), offer_id))
         if not cur.rowcount:
             raise HTTPException(404, "Offre introuvable")
-    if status == "liked":
-        tailor.enqueue(offer_id)
-    return {"ok": True}
+    return {"ok": True}   # la rédaction par Claude ne démarre qu'à la demande (bouton « Générer »)
 
 
 @app.post("/api/offers/undo")
@@ -186,6 +184,16 @@ def restore_offers(body: Ids):
 @app.post("/api/applications/purge")
 def purge_offers(body: Ids):
     return {"purged": tracking.purge(body.ids)}
+
+
+@app.post("/api/applications/generate")
+def generate_selected(body: Ids):
+    return {"queued": tailor.enqueue_many(body.ids)}
+
+
+@app.post("/api/applications/{offer_id}/cancel-generation")
+def cancel_generation(offer_id: int):
+    return {"cancelled": tailor.cancel_pending(offer_id)}
 
 
 @app.post("/api/applications/retry-errors")

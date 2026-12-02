@@ -48,13 +48,14 @@
     <!-- RETENUES -->
     <section id="tab-liked" class="tab">
       <h2>Offres retenues</h2>
-      <p class="muted">Pour chaque offre retenue, Claude prépare un CV et une lettre adaptés. Une fois ta candidature envoyée,
+      <p class="muted">Pour une offre retenue, clique sur « ✨ Générer » quand tu veux que Claude prépare un CV et une lettre adaptés. Une fois ta candidature envoyée,
         clique sur « Marquer comme envoyée » : elle passe dans l'onglet Candidatures.</p>
       <div class="toolbar">
         <button class="btn primary" type="button" data-add-offer="liked">+ Ajouter une offre</button>
         <input id="liked-search" type="search" placeholder="Rechercher un poste ou une entreprise…">
         <select id="liked-filter" title="Filtrer">
           <option value="all">Toutes</option>
+          <option value="none">Non générées</option>
           <option value="ready">Documents prêts</option>
           <option value="waiting">En cours de rédaction</option>
           <option value="error">En erreur</option>
@@ -71,6 +72,7 @@
         <label class="checks"><input type="checkbox" id="liked-select-all"> Tout sélectionner</label>
         <span class="muted small" id="liked-count"></span>
         <span class="spacer"></span>
+        <button class="btn primary hidden" id="btn-generate-selected">✨ Générer pour la sélection</button>
         <button class="btn ghost danger hidden" id="btn-remove-selected">Retirer la sélection</button>
         <button class="btn ghost hidden" id="btn-restore-selected">Restaurer la sélection</button>
         <button class="btn ghost danger hidden" id="btn-purge-selected">Supprimer définitivement</button>
@@ -351,7 +353,7 @@
             <label>Contact<input name="contact_name" placeholder="Nom, fonction"></label>
           </div>
         </div>
-        <label class="checks" id="manual-generate-line"><input type="checkbox" name="generate" checked> Générer un CV et une lettre adaptés avec Claude</label>
+        <label class="checks" id="manual-generate-line"><input type="checkbox" name="generate"> Générer un CV et une lettre adaptés avec Claude</label>
         <p id="manual-error" class="err small hidden"></p>
         <div class="item-actions" id="manual-create-actions">
           <button class="btn primary" type="button" data-dest="liked">Ajouter aux Retenues</button>

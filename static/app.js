@@ -292,6 +292,7 @@ function visibleLiked() {
   const sort = $("#liked-sort").value;
   let items = likedState.items.filter(it => !q || `${it.title} ${it.company}`.toLowerCase().includes(q));
   if (filter === "ready") items = items.filter(it => it.status === "ready");
+  if (filter === "none") items = items.filter(it => it.status === "none");
   if (filter === "waiting") items = items.filter(it => ["pending", "running"].includes(it.status));
   if (filter === "error") items = items.filter(it => it.status === "error");
   const key = { swiped: it => it.swiped_at || "", published: it => it.published_at || "", company: it => (it.company || "").toLowerCase() }[sort];
@@ -312,6 +313,7 @@ function renderLiked() {
   $("#liked-count").textContent = `${items.length} offre(s)${n ? ` · ${n} sélectionnée(s)` : ""}`;
   $("#liked-select-all").checked = items.length > 0 && n === items.length;
   $("#btn-remove-selected").classList.toggle("hidden", trash || !n);
+  $("#btn-generate-selected").classList.toggle("hidden", trash || !n);
   $("#btn-restore-selected").classList.toggle("hidden", !trash || !n);
   $("#btn-purge-selected").classList.toggle("hidden", !trash || !n);
 
@@ -347,13 +349,24 @@ function renderLiked() {
         it.status === "ready" ? h("button", { class: "btn primary", onclick: () => openDetail(it.id, "tracking") }, "✉ Marquer comme envoyée") : null,
         ...it.files.map(k => h("a", { class: "btn", href: `/api/applications/${it.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
         it.url ? h("a", { class: "btn ghost", href: it.url, target: "_blank", rel: "noopener noreferrer" }, "Offre ↗") : null,
-        ["ready", "error", "none"].includes(it.status)
-          ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${it.id}/regenerate`, { method: "POST" }); loadLiked(); } }, "↻ Régénérer")
-          : null,
+        genButton(it.id, it.status, loadLiked),
         h("button", { class: "btn ghost danger", onclick: () => bulk("remove", [it.id]) }, "Retirer"),
       ],
     ),
   )));
+}
+
+/** Bouton de rédaction par Claude selon l'état : Générer, Régénérer ou Annuler (en attente). */
+function genButton(id, status, after) {
+  const call = (path, msg) => async () => {
+    try { await api(path, { method: "POST" }); toast(msg); } catch (e) { toast(e.message); }
+    after();
+    refreshStatus();
+  };
+  if (status === "none") return h("button", { class: "btn primary", onclick: call(`/api/applications/${id}/regenerate`, "Claude va rédiger le CV et la lettre") }, "✨ Générer CV et lettre");
+  if (status === "pending") return h("button", { class: "btn ghost", onclick: call(`/api/applications/${id}/cancel-generation`, "Rédaction annulée") }, "Annuler la rédaction");
+  if (["ready", "error"].includes(status)) return h("button", { class: "btn ghost", onclick: call(`/api/applications/${id}/regenerate`, "Nouvelle rédaction demandée") }, "↻ Régénérer");
+  return null;
 }
 
 /** Retirer / restaurer / supprimer définitivement une ou plusieurs offres. */
@@ -393,6 +406,16 @@ $("#liked-select-all").addEventListener("change", e => {
   renderLiked();
 });
 $("#btn-remove-selected").addEventListener("click", () => bulk("remove", [...likedState.selected]));
+$("#btn-generate-selected").addEventListener("click", async () => {
+  const ids = [...likedState.selected];
+  try {
+    const r = await api("/api/applications/generate", { method: "POST", json: { ids } });
+    toast(r.queued ? `${r.queued} rédaction(s) lancée(s)` : "Déjà en cours pour ces offres");
+  } catch (e) { toast(e.message); }
+  likedState.selected.clear();
+  loadLiked();
+  refreshStatus();
+});
 $("#btn-restore-selected").addEventListener("click", () => bulk("restore", [...likedState.selected]));
 $("#btn-purge-selected").addEventListener("click", () => bulk("purge", [...likedState.selected]));
 $("#btn-retry-errors").addEventListener("click", async () => {
@@ -450,9 +473,7 @@ function renderDetail() {
     ...files.map(k => h("a", { class: "btn", href: `/api/applications/${o.id}/file/${k}` }, `⬇ ${FILE_LABELS[k] || k}`)),
     o.url ? h("a", { class: "btn ghost", href: o.url, target: "_blank", rel: "noopener noreferrer" }, "Offre d'origine ↗") : "",
     o.source === "manual" ? h("button", { class: "btn ghost", onclick: () => openManual("edit", o) }, "✎ Modifier l'offre") : "",
-    ["ready", "error", "none"].includes(status)
-      ? h("button", { class: "btn ghost", onclick: async () => { await api(`/api/applications/${o.id}/regenerate`, { method: "POST" }); openDetail(o.id); } }, "↻ Régénérer")
-      : "",
+    o.status === "liked" ? genButton(o.id, status, () => openDetail(o.id)) || "" : "",
     stage === "to_apply" && o.status === "liked"
       ? h("button", { class: "btn ghost danger", onclick: async () => { await bulk("remove", [o.id]); closeDetail(); } }, "Retirer") : "",
   );
@@ -474,7 +495,10 @@ function renderDetail() {
     const paras = docs[pane];
     if (!paras) {
       body.replaceChildren(h("p", { class: "muted" }, waiting ? "Claude rédige ce document… (1 à 2 minutes)"
-        : status === "error" ? "La génération a échoué : voir « Notes de Claude »." : "Document non disponible."));
+        : status === "error" ? "La génération a échoué : voir « Notes de Claude »."
+        : status === "none" ? "Pas encore généré. Clique sur « ✨ Générer CV et lettre » quand tu veux que Claude s'en occupe."
+        : "Document non disponible."));
+      if (status === "none" && o.status === "liked") body.append(genButton(o.id, status, () => openDetail(o.id)));
     } else {
       const changed = paras.filter(p => p.changed).length;
       body.replaceChildren(
@@ -773,7 +797,7 @@ function openManual(mode, offer = {}, dest = "liked") {
 function setManualDest(dest) {
   manualState.dest = dest;
   $("#manual-sent-fields").classList.toggle("hidden", dest !== "sent" || manualState.mode === "edit");
-  $("#manual-form").generate.checked = dest !== "sent";
+  $("#manual-form").generate.checked = false;   // rédaction par Claude seulement si cochée
   $$("#manual-create-actions button").forEach(b => b.classList.toggle("primary", b.dataset.dest === dest));
 }
 

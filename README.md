@@ -3,7 +3,7 @@
 Assistant de recherche d'emploi :
 1. chaque jour, il collecte les offres correspondant à tes mots-clés ;
 2. tu les tries une par une, comme sur Tinder ;
-3. pour chaque offre retenue, Claude adapte ton CV et ta lettre de motivation (.docx). Attention, cette étape ne sert qu'à donner une direction. En aucun cas il n'est suggéré d'envoyer la candidature telle quelle. 
+3. pour chaque offre retenue, quand tu cliques sur « ✨ Générer », Claude adapte ton CV et ta lettre de motivation (.docx). Attention, cette étape ne sert qu'à donner une direction. En aucun cas il n'est suggéré d'envoyer la candidature telle quelle. 
 
 ## Lancer
 
@@ -82,6 +82,7 @@ La première collecte d'un gros site (Workday) peut prendre quelques minutes, ca
 
 - **Retenues**, les offres à envoyer :
   - recherche, tri et filtres ;
+  - « ✨ Générer CV et lettre » : rien n'est rédigé tant que tu ne le demandes pas (offre par offre ou pour une sélection) ; « Annuler la rédaction » tant qu'elle est en attente ;
   - « Retirer », seul ou en sélection multiple, avec annulation possible ;
   - une **corbeille** pour restaurer une offre ou la supprimer définitivement (ses documents générés sont alors effacés) ;
   - « Relancer les erreurs » pour les rédactions qui ont échoué.

@@ -29,7 +29,7 @@ def create_manual_offer(data: dict) -> int:
     """Crée l'offre et la place dans Retenues (destination « liked ») ou Candidatures (« sent »)."""
     f = _clean(data)
     destination = data.get("destination") or "liked"
-    generate = bool(data.get("generate", destination == "liked"))
+    generate = bool(data.get("generate", False))   # rédaction par Claude seulement si demandée
     offer = Offer(source="manual", source_id=uuid.uuid4().hex[:12], title=f["title"], company=f["company"],
                   location=f["location"], contract=f["contract"], salary=f["salary"], description=f["description"],
                   url=f["url"], published_at=date.today().isoformat())
